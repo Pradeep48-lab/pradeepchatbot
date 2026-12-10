@@ -962,8 +962,18 @@ def settle_citations(turn: Turn, answer: str) -> str:
     turn.references = [{**by_n[old], "n": new} for old, new in renumber.items()]
     cited_titles = {r["title"] for r in turn.references}
     turn.tickets = [t for t in turn.tickets if t["title"] in cited_titles]
-    if not turn.references and turn.confidence.get("level") != "none":
-        turn.confidence = {"level": "none", "label": "No knowledge-base sources used", "best_score": None}
+    if not turn.references:
+        # The answer used none of our files, even if the model skipped the NO_ANSWER_IN_SOURCES line.
+        # Treat it as a knowledge gap so it is logged, and label it so nobody mistakes it for our data.
+        turn.tickets = []
+        turn.confidence = dict(NOT_FOUND_CONFIDENCE)
+        turn.not_found = True
+        log.info("Knowledge gap (no sources cited): question=%r searched=%r",
+                 turn.question[:200], turn.search_query[:200])
+        notice = "> This isn't covered by our tickets or documents."
+        if ALLOW_GENERAL_KNOWLEDGE and answer.strip():
+            notice += " The guidance below is general knowledge, not from our knowledge base."
+        answer = f"{notice}\n\n{answer}" if answer.strip() else "I couldn't find this in the knowledge base."
     return answer
 
 
