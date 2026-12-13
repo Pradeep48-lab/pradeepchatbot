@@ -2,7 +2,6 @@ param location string
 param storageAccountName string
 param storageContainerName string
 
-@description('Container for original (unmasked) files. Only admins and the masking job can read it; the chatbot cannot.')
 
 resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: storageAccountName
