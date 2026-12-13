@@ -244,8 +244,13 @@ def _parallel(items, work, workers: int, label: str, report: Report):
                 minutes = (time.monotonic() - started) / 60
                 rate = done / minutes if minutes > 0 else 0
                 left = (len(items) - done) / rate if rate else 0
-                log.info("... %s: %d of %d done (%d failed so far) - %.0f files/min, about %.0f min left%s",
-                         label, done, len(items), failed, rate, left, _language_stats())
+                if minutes < 0.1:
+                    # Finished almost at once (a dry run, or nothing to do): a speed would be meaningless.
+                    log.info("... %s: %d of %d done (%d failed so far)%s",
+                             label, done, len(items), failed, _language_stats())
+                else:
+                    log.info("... %s: %d of %d done (%d failed so far) - %.0f files/min, about %.0f min left%s",
+                             label, done, len(items), failed, rate, left, _language_stats())
     return results
 
 
@@ -413,14 +418,21 @@ def run_indexer(search_endpoint: str, indexer_name: str, credential) -> None:
     from azure.core.exceptions import HttpResponseError
     from azure.search.documents.indexes import SearchIndexerClient
     client = SearchIndexerClient(endpoint=search_endpoint, credential=credential)
+    # Starting the indexer is a convenience: the files are already masked, and the midnight run picks
+    # them up anyway. So a problem here is reported as a warning and never fails the masking job.
     try:
         client.run_indexer(indexer_name)
         print(f"Started indexer {indexer_name}")
     except HttpResponseError as e:
-        if "already" in str(e).lower() and "progress" in str(e).lower():
+        text = str(e).lower()
+        if e.status_code == 409 or "in progress" in text or "already" in text:
             print(f"Indexer {indexer_name} is already running; it will pick up the masked files")
         else:
-            raise
+            print(f"::warning::Could not start indexer {indexer_name} (HTTP {e.status_code}): {e.message}. "
+                  "The files are masked; the midnight indexer run will pick them up.")
+    except Exception as e:  # sign-in or network problem
+        print(f"::warning::Could not start indexer {indexer_name}: {e}. "
+              "The files are masked; the midnight indexer run will pick them up.")
 
 
 def main(argv=None) -> int:
@@ -472,7 +484,10 @@ def main(argv=None) -> int:
     print_report(report, args.dry_run)
 
     if args.run_indexer and report.changed and not args.dry_run:
-        run_indexer(os.environ["AZURE_SEARCH_ENDPOINT"], os.environ.get("INDEXER_NAME", "document-indexer"), credential)
+        try:  # belt and braces: nothing after the masking may fail the job
+            run_indexer(os.environ["AZURE_SEARCH_ENDPOINT"], os.environ.get("INDEXER_NAME", "document-indexer"), credential)
+        except Exception as e:
+            print(f"::warning::Could not start the indexer: {e}. The files are masked; the midnight run will pick them up.")
     return 1 if report.failed else 0
 
 

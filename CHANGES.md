@@ -20,6 +20,10 @@ logging. Push it to the **dev** branch first.
 | Files in storage | Originals move to a restricted `documents-raw` container; `documents` (what the chatbot and index read) holds masked copies, refreshed nightly | Client data no longer sits raw in the chatbot's container or the search index |
 | Tests | 27 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
 
+## Masking job: failed at the very end when starting the indexer
+
+The run on 13 Dec masked everything (Failed: 0), then crashed with a traceback while starting the search indexer. Starting the indexer is now best-effort: "already running" is recognised (HTTP 409, "in progress"), and any other problem shows as a yellow warning in GitHub instead of failing the job. The midnight indexer picks the files up either way.
+
 ## Masking job: sign-in expired after an hour (AADSTS700024)
 
 Long runs failed with *"Client assertion is not within its valid time range"*: the Azure CLI login from `azure/login` can't renew its token after about an hour. The job now asks GitHub for a fresh sign-in token whenever Azure needs one (`make_credential()` in `src/scripts/sanitize_documents.py`; `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` passed in `sanitize.yml`). On a laptop it still uses your normal Azure login.
