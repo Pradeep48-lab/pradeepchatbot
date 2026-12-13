@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -37,6 +38,7 @@ LANGUAGE_MAX_CHARS = int(os.environ.get("PII_LANGUAGE_MAX_CHARS", "100000"))  # 
 
 _DOC_CHARS = 5000          # Language API limit is 5,120 characters per document
 _DOCS_PER_REQUEST = 5
+_RETRIES = 4               # retries on 429 / 5xx before giving up on a batch
 _CACHE_SIZE = 2000
 
 # Language categories we mask, and the label each becomes. Everything else (organisations,
@@ -220,13 +222,23 @@ def _detect(pieces: list[str]) -> list[list[dict]]:
         "parameters": {"modelVersion": "latest", "domain": "none"},
         "analysisInput": {"documents": [{"id": str(i), "language": "en", "text": p} for i, p in enumerate(pieces)]},
     }
-    response = httpx.post(
-        f"{LANGUAGE_ENDPOINT}/language/:analyze-text",
-        params={"api-version": LANGUAGE_API_VERSION},
-        headers={"Authorization": f"Bearer {token.token}", "Content-Type": "application/json"},
-        json=body,
-        timeout=15,
-    )
+    for attempt in range(_RETRIES + 1):
+        response = httpx.post(
+            f"{LANGUAGE_ENDPOINT}/language/:analyze-text",
+            params={"api-version": LANGUAGE_API_VERSION},
+            headers={"Authorization": f"Bearer {token.token}", "Content-Type": "application/json"},
+            json=body,
+            timeout=30,
+        )
+        # Too many requests or a temporary server error: wait (as long as the service asks) and retry
+        if (response.status_code == 429 or response.status_code >= 500) and attempt < _RETRIES:
+            try:
+                wait = float(response.headers.get("Retry-After", ""))
+            except ValueError:
+                wait = 2 ** (attempt + 1)
+            time.sleep(min(max(wait, 1), 60))
+            continue
+        break
     response.raise_for_status()
     results = response.json().get("results") or {}
     found: list[list[dict]] = [[] for _ in pieces]
@@ -253,8 +265,14 @@ def _key(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
 
 
-def mask_many(texts: list[str]) -> list[str]:
-    """Mask several texts together (fewer API calls). Rules always; Language when configured."""
+class LanguageCheckFailed(RuntimeError):
+    """Raised by mask_many(strict=True) when Azure AI Language could not check every text."""
+
+
+def mask_many(texts: list[str], strict: bool = False) -> list[str]:
+    """Mask several texts together (fewer API calls). Rules always; Language when configured.
+    strict=True raises LanguageCheckFailed instead of falling back to rules only (used by the
+    storage masking job, so a file is retried on the next run instead of being half masked)."""
     if not PII_MASKING:
         return list(texts)
     results = [mask_rules(t) for t in texts]
@@ -289,6 +307,8 @@ def mask_many(texts: list[str]) -> list[str]:
             log.warning("PII detection failed, using rules only: %s: %s", type(e).__name__, e)
             failed.update(k for k, _, _ in batch)
 
+    if failed and strict:
+        raise LanguageCheckFailed(f"Azure AI Language could not check {len(failed)} text(s)")
     done = {}
     for k in todo:
         if k in failed:

@@ -124,3 +124,29 @@ def test_word_file_is_masked():
     text = "\n".join(p.text for p in out.paragraphs) + "\n" + out.tables[0].cell(0, 0).text
     assert "priya.nair" not in text and "72f988bf" not in text
     assert "[EMAIL]" in text and "[TENANT_ID-" in text
+
+
+def test_failed_language_check_leaves_file_for_next_run():
+    raw, clean = FakeStore(), FakeStore({"a.txt": TICKET, "b.txt": b"Contact ravi@contoso.com"})
+
+    def flaky(texts):
+        if any("priya" in t for t in texts):
+            raise pii.LanguageCheckFailed("throttled")
+        return mask(texts)
+
+    report = sd.run(raw, clean, flaky)
+    assert report.failed == ["a.txt"] and report.masked_in_place == ["b.txt"]
+    assert clean.read("a.txt") == TICKET and "masked" not in clean.list()["a.txt"].metadata   # untouched
+    report = sd.run(raw, clean, mask)                       # next run retries it
+    assert report.masked_in_place == ["a.txt"] and "priya" not in clean.read("a.txt").decode()
+
+
+def test_strict_mode_raises_when_language_fails():
+    from unittest import mock
+    with mock.patch.object(pii, "LANGUAGE_ENDPOINT", "https://example"), \
+         mock.patch.object(pii, "_credential", object()), \
+         mock.patch.object(pii, "_detect", side_effect=RuntimeError("429")):
+        pii._cache.clear()
+        with pytest.raises(pii.LanguageCheckFailed):
+            pii.mask_many(["Ravi Sharma"], strict=True)
+        assert pii.mask_many(["Ravi Sharma, ravi@contoso.com"]) == ["Ravi Sharma, [EMAIL]"]   # chat: rules only

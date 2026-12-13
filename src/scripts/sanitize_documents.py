@@ -191,9 +191,13 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
 
     # 1. Unmasked files already in `documents`: keep the original in raw, mask in place
     raw_files = raw.list()
-    for name, info in sorted(clean_files.items()):
-        if info.metadata.get("masked") == "true":
-            continue
+    todo = sorted(n for n, i in clean_files.items() if i.metadata.get("masked") != "true")
+    if todo:
+        log.info("%d file(s) in the chatbot's container are not masked yet", len(todo))
+    for count, name in enumerate(todo, 1):
+        info = clean_files[name]
+        if count % 100 == 0:
+            log.info("... %d of %d checked (%d failed so far)", count, len(todo), len(report.failed))
         try:
             kind = file_kind(name)
             if kind == "unsupported":
@@ -209,13 +213,14 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
                 report.masked_in_place.append(name)
                 continue
             data = clean.read(name)
+            masked = mask_file(name, data, mask_many)     # first, so a failure leaves everything as it was
             if name in raw_files:
                 log.info("Kept the existing original of %s in the raw container", name)
                 raw_etag = raw_files[name].etag
             else:
                 raw.write(name, data, content_type=info.content_type, overwrite=False)
                 raw_etag = raw.etag(name)
-            clean.write(name, mask_file(name, data, mask_many), _masked_metadata(raw_etag), info.content_type)
+            clean.write(name, masked, _masked_metadata(raw_etag), info.content_type)
             report.old_versions_deleted += clean.delete_old_versions(name)
             report.masked_in_place.append(name)
         except Exception as e:
@@ -226,7 +231,7 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
     raw_files = raw.list()
     clean_files = clean.list()
     for name, info in sorted(raw_files.items()):
-        if _is_current(clean_files.get(name), info.etag) or name in report.masked_in_place:
+        if _is_current(clean_files.get(name), info.etag) or name in report.masked_in_place or name in report.failed:
             continue
         if file_kind(name) == "unsupported":
             if name not in clean_files and name not in report.unsupported:
@@ -312,7 +317,8 @@ def main(argv=None) -> int:
     raw = BlobStore(service.get_container_client(os.environ.get("RAW_CONTAINER", "documents-raw")))
     print("Azure AI Language (names, addresses):", "on" if pii.language_enabled() else "off (rules only)")
 
-    report = run(raw, clean, pii.mask_many, dry_run=args.dry_run,
+    # strict: if Azure AI Language can't check a file, leave the file untouched and retry it next run
+    report = run(raw, clean, lambda texts: pii.mask_many(texts, strict=True), dry_run=args.dry_run,
                  delete_removed=not args.no_delete, remove_unsupported=args.remove_unsupported)
     print_report(report, args.dry_run)
 
