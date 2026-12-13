@@ -20,6 +20,16 @@ logging. Push it to the **dev** branch first.
 | Files in storage | Originals move to a restricted `documents-raw` container; `documents` (what the chatbot and index read) holds masked copies, refreshed nightly | Client data no longer sits raw in the chatbot's container or the search index |
 | Tests | 27 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
 
+## Attachments and pasted pictures turned off
+
+Screenshots and files go to the AI exactly as uploaded and **cannot be masked**, so they are now **off by default**:
+
+- The paperclip button is hidden; pasting or dragging a picture or file shows *"…turned off because they can contain client data. Paste the error message as text instead."*
+- The server refuses any attachment with HTTP 400, even if someone calls the API directly.
+- New endpoint `GET /config` tells the page whether attachments are allowed.
+- To turn them back on **in dev only**: Bicep parameter `allowAttachments=true` (sets the App Service setting `ALLOW_ATTACHMENTS`). Keep it `false` in production.
+- Files changed: `src/app/main.py`, `src/app/static/app.js`, `src/app/static/index.html`, `infra/main.bicep`, `infra/modules/appservice.bicep`.
+
 ## Fix: UTF-16 tickets (mask version 2)
 
 Some tickets are saved in **UTF-16** (Windows "Unicode" text). They were read as UTF-8, so the viewer showed a blank between every letter, the model saw garbled text, and **the masking rules could not find emails or IDs in them**. Version 1 of the masking job also saved them back with a broken encoding.

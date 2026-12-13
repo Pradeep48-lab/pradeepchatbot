@@ -117,6 +117,10 @@ BLOCKED_REPLY = (
     "This message looks like an attempt to change or bypass the assistant's instructions, so it wasn't processed. "
     "Please rephrase your question about the support issue you're working on."
 )
+# Screenshots and files go to the model as they are and can't be masked, so they are off unless a
+# setting turns them on (dev only). Off: the page hides the paperclip, ignores pasted or dropped
+# files, and the server refuses any attachment.
+ALLOW_ATTACHMENTS = os.environ.get("ALLOW_ATTACHMENTS", "false").lower() == "true"
 ATTACHMENT_ONLY_QUESTION = "Please analyse the attached file(s): identify the error or problem and explain how to fix it."
 
 # 4. Initialize Azure Clients
@@ -209,6 +213,12 @@ def is_content_filter_error(e: Exception) -> bool:
 # 6. Serve the Static UI
 if os.path.exists("static"):
     app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/config")
+async def ui_config():
+    """Settings the page needs before the first question (behind the same sign-in as the rest)."""
+    return {"attachments": ALLOW_ATTACHMENTS}
 
 
 @app.get("/")
@@ -607,6 +617,10 @@ async def prepare_turn(payload: ChatRequest, request: Request) -> Turn:
             question = last.get("content")
     question = question.strip() if isinstance(question, str) else ""
 
+    if payload.attachments and not ALLOW_ATTACHMENTS:
+        raise HTTPException(status_code=400, detail=(
+            "Attachments and pasted pictures are turned off because they can contain client data. "
+            "Type or paste the error message as text instead."))
     try:
         images, texts = validate_attachments(payload.attachments)
     except AttachmentError as e:

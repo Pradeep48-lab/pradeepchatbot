@@ -59,12 +59,12 @@
                     <!-- Attached screenshots / log files waiting to be sent -->
                     <div id="attachTray" class="hidden flex flex-wrap gap-2 pb-2"></div>
                     <div id="attachError" class="hidden text-xs text-red-600 pb-2"></div>
-                    <textarea id="userInput" rows="2" placeholder="Type a question, or paste a screenshot of the error..." class="w-full resize-none outline-none text-sm text-slate-700 placeholder-slate-400"></textarea>
+                    <textarea id="userInput" rows="2" placeholder="Type a question, or paste the error message as text..." class="w-full resize-none outline-none text-sm text-slate-700 placeholder-slate-400"></textarea>
                     <div class="flex justify-between items-center pt-2">
                         <div class="flex space-x-2 text-slate-400 text-xs">
                             <input id="fileInput" type="file" class="hidden" multiple
                                    accept="image/png,image/jpeg,image/webp,image/gif,.txt,.log,.json,.csv,.md,.xml,.yaml,.yml,.ini,.cfg,.out,.err,text/plain">
-                            <button id="attachBtn" type="button" class="hover:text-slate-600 cursor-pointer p-1 disabled:opacity-40" title="Attach a screenshot or log file (or paste / drag it in)" aria-label="Attach a screenshot or log file"><i class="fa-solid fa-paperclip"></i></button>
+                            <button id="attachBtn" type="button" class="hidden hover:text-slate-600 cursor-pointer p-1 disabled:opacity-40" title="Attach a screenshot or log file (or paste / drag it in)" aria-label="Attach a screenshot or log file"><i class="fa-solid fa-paperclip"></i></button>
                             <span id="newChatInlineBtn" role="button" tabindex="0" class="hover:text-slate-600 cursor-pointer p-1" title="New chat"><i class="fa-regular fa-pen-to-square"></i></span>
                         </div>
                         <button id="sendBtn" type="button" class="text-[#0078d4] hover:text-[#106ebe] disabled:opacity-40 p-1">

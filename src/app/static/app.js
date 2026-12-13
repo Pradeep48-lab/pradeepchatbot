@@ -15,6 +15,22 @@ let isSending = false;
 let pendingAttachments = [];   // [{type: 'image'|'text', name, data_url?, content?}]
 
 const MAX_ATTACHMENTS = 3;
+// Attachments are off unless /config says the server allows them (dev only): screenshots and files
+// can't be masked before they reach the model.
+let attachmentsAllowed = false;
+const TEXT_ONLY_PLACEHOLDER = 'Type a question, or paste the error message as text...';
+const ATTACH_PLACEHOLDER = 'Type a question, or paste a screenshot of the error...';
+
+async function loadConfig() {
+    try {
+        const res = await fetch('/config', { cache: 'no-store' });
+        if (res.ok) attachmentsAllowed = (await res.json()).attachments === true;
+    } catch (err) {
+        console.error('Loading settings failed:', err);
+    }
+    $('attachBtn').classList.toggle('hidden', !attachmentsAllowed);
+    if (!isSending) userInput.placeholder = attachmentsAllowed ? ATTACH_PLACEHOLDER : TEXT_ONLY_PLACEHOLDER;
+}
 const MAX_IMAGE_SIDE = 1600;               // screenshots are resized to this before upload
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
@@ -54,7 +70,7 @@ function setSending(sending) {
     userInput.disabled = sending;
     $('sendBtn').disabled = sending;
     $('attachBtn').disabled = sending;
-    userInput.placeholder = sending ? 'Waiting for the answer...' : 'Type a question, or paste a screenshot of the error...';
+    userInput.placeholder = sending ? 'Waiting for the answer...' : (attachmentsAllowed ? ATTACH_PLACEHOLDER : TEXT_ONLY_PLACEHOLDER);
     userInput.classList.toggle('cursor-not-allowed', sending);
     document.querySelectorAll('.suggestion-chip').forEach(b => { b.disabled = sending; });
     if (!sending) userInput.focus();
@@ -369,7 +385,7 @@ function renderAttachTray() {
     tray.classList.toggle('hidden', pendingAttachments.length === 0);
 }
 
-$('attachBtn').addEventListener('click', () => { if (!isSending) $('fileInput').click(); });
+$('attachBtn').addEventListener('click', () => { if (!isSending && attachmentsAllowed) $('fileInput').click(); });
 $('fileInput').addEventListener('change', async (e) => {
     await addFiles(e.target.files);
     e.target.value = '';
@@ -378,6 +394,10 @@ userInput.addEventListener('paste', (e) => {
     const files = Array.from(e.clipboardData?.files || []);
     if (files.length) {
         e.preventDefault();
+        if (!attachmentsAllowed) {
+            showAttachError('Pasting pictures or files is turned off because they can contain client data. Paste the error message as text instead.');
+            return;
+        }
         addFiles(files);
     }
 });
@@ -387,8 +407,13 @@ composer.addEventListener('dragleave', () => composer.classList.remove('ring-2',
 composer.addEventListener('drop', (e) => {
     e.preventDefault();
     composer.classList.remove('ring-2', 'ring-[#0078d4]');
+    if (!attachmentsAllowed) {
+        if (e.dataTransfer?.files?.length) showAttachError('Attaching files is turned off because they can contain client data. Paste the error message as text instead.');
+        return;
+    }
     if (!isSending) addFiles(e.dataTransfer?.files);
 });
+loadConfig();
 
 // ---------------------------------------------------------------------------
 // Message bubbles

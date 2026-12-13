@@ -131,7 +131,7 @@ Client details in tickets (emails, phone numbers, names) are masked before they 
 | Source viewer and Download | Text files open and download masked (`PII_MASK_SOURCE_VIEWER`, default `true`). PDF, Word and other binary files can't be masked, so their download is off (`ALLOW_ORIGINAL_DOWNLOAD`, default `false`); admins can get originals in the portal |
 | Logs | Knowledge-gap lines no longer contain the question text |
 | Chat history | Deleted automatically after 90 days (`historyRetentionDays` in `main.bicep`) |
-| **Screenshots** | **Not masked**: the model reads images as they are. Answers are still masked on the way out. |
+| **Screenshots and files** | **Turned off** (`ALLOW_ATTACHMENTS=false`, Bicep `allowAttachments`): they can't be masked. Turn on in dev only. |
 
 Two layers: rules (secrets such as account keys, connection strings, SAS signatures, tokens and private keys; Azure IDs such as tenant, subscription, app and object IDs and `*.onmicrosoft.com` domains, shown as `[SUBSCRIPTION_ID-7c1e]` where the same suffix means the same ID; emails, phone numbers, card numbers, Aadhaar, PAN; always on) and Azure AI Language (people's names and addresses; when `AZURE_LANGUAGE_ENDPOINT` is set, deployed by `enablePiiDetection`). Values engineers need are kept: IP addresses (unless `PII_MASK_IP_ADDRESSES=true`), resource group and resource names, event IDs, KB and ticket numbers, error codes.
 

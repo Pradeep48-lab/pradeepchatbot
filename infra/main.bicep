@@ -25,6 +25,9 @@ param languageName string = '${openAiName}-language'
 @description('Container for original files with client data (masked copies go to storageContainerName).')
 param rawContainerName string = 'documents-raw'
 
+@description('Allow screenshots, pasted pictures and file attachments in the chat. Off by default: they reach the AI unmasked. Turn on only in dev.')
+param allowAttachments bool = false
+
 @description('Days chat history is kept in Cosmos DB before it is deleted automatically. -1 keeps it forever.')
 param historyRetentionDays int = 90
 
@@ -106,6 +109,7 @@ module appService 'modules/appservice.bicep' = {
     cosmosContainer: 'history'
     contentSafetyEndpoint: enablePromptShields ? contentSafety!.outputs.endpoint : ''
     languageEndpoint: enablePiiDetection ? language!.outputs.endpoint : ''
+    allowAttachments: allowAttachments
     // setup_search.py points the indexer at the 'documents' container
     storageAccountUrl: 'https://${storageAccountName}.blob.${environment().suffixes.storage}'
     storageContainerName: 'documents'

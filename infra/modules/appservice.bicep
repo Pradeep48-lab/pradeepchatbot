@@ -32,6 +32,9 @@ param entraTenantId string
 @description('Azure AI Content Safety endpoint for Prompt Shields. Empty turns Prompt Shields off.')
 param contentSafetyEndpoint string = ''
 
+@description('Allow attachments and pasted pictures in the chat (dev only).')
+param allowAttachments bool = false
+
 @description('Azure AI Language endpoint for masking names and addresses. Empty = rules-only masking.')
 param languageEndpoint string = ''
 
@@ -82,6 +85,10 @@ resource appServiceApp 'Microsoft.Web/sites@2022-09-01' = {
         {
           name: 'AZURE_LANGUAGE_ENDPOINT'
           value: languageEndpoint
+        }
+        {
+          name: 'ALLOW_ATTACHMENTS'
+          value: allowAttachments ? 'true' : 'false'
         }
         {
           name: 'AZURE_STORAGE_ACCOUNT_URL'
