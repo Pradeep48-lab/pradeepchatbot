@@ -379,6 +379,36 @@ def print_report(report: Report, dry_run: bool) -> None:
                 print("  -", n)
 
 
+def make_credential():
+    """Azure sign-in that keeps working in runs longer than an hour.
+
+    In GitHub Actions, the Azure CLI login from azure/login holds a GitHub token that expires after a
+    few minutes. When the first Azure token runs out (about an hour later), the CLI can't renew it and
+    the run fails with AADSTS700024. Here we ask GitHub for a fresh token each time Azure needs one.
+    Outside GitHub (an engineer's laptop), the usual DefaultAzureCredential is used.
+    """
+    from azure.identity import ClientAssertionCredential, DefaultAzureCredential
+    url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+    request_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    client_id = os.environ.get("AZURE_CLIENT_ID")
+    tenant_id = os.environ.get("AZURE_TENANT_ID")
+    if not (url and request_token and client_id and tenant_id):
+        return DefaultAzureCredential()
+
+    import httpx
+
+    def github_token() -> str:
+        # Append to GitHub's URL: it already has its own query string, which params= would replace.
+        separator = "&" if "?" in url else "?"
+        response = httpx.get(f"{url}{separator}audience=api://AzureADTokenExchange",
+                             headers={"Authorization": f"bearer {request_token}"}, timeout=30)
+        response.raise_for_status()
+        return response.json()["value"]
+
+    print("Azure sign-in: GitHub OIDC, renewed as needed")
+    return ClientAssertionCredential(tenant_id=tenant_id, client_id=client_id, func=github_token)
+
+
 def run_indexer(search_endpoint: str, indexer_name: str, credential) -> None:
     from azure.core.exceptions import HttpResponseError
     from azure.search.documents.indexes import SearchIndexerClient
@@ -416,11 +446,10 @@ def main(argv=None) -> int:
               "so IDs get the same labels in files and in chat.", file=sys.stderr)
         return 2
 
-    from azure.identity import DefaultAzureCredential
     from azure.storage.blob import BlobServiceClient
     import pii
 
-    credential = DefaultAzureCredential()
+    credential = make_credential()
     pii.configure(credential)
     service = BlobServiceClient(os.environ["AZURE_STORAGE_ACCOUNT_URL"], credential=credential)
     clean = BlobStore(service.get_container_client(os.environ.get("CLEAN_CONTAINER", "documents")))

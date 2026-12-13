@@ -20,6 +20,18 @@ logging. Push it to the **dev** branch first.
 | Files in storage | Originals move to a restricted `documents-raw` container; `documents` (what the chatbot and index read) holds masked copies, refreshed nightly | Client data no longer sits raw in the chatbot's container or the search index |
 | Tests | 27 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
 
+## Masking job: sign-in expired after an hour (AADSTS700024)
+
+Long runs failed with *"Client assertion is not within its valid time range"*: the Azure CLI login from `azure/login` can't renew its token after about an hour. The job now asks GitHub for a fresh sign-in token whenever Azure needs one (`make_credential()` in `src/scripts/sanitize_documents.py`; `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` passed in `sanitize.yml`). On a laptop it still uses your normal Azure login.
+
+## Search indexer was timing out every night
+
+Every nightly run hit Azure's 2-hour limit for indexers with a skillset and got through only about 100 tickets, because the embedding limit (50K tokens a minute) was too low for the largest tickets.
+
+- Indexer stays **nightly at 12:00 AM IST**. A timed-out run carries on the next night. To clear a backlog faster, press **Run** on the indexer in the portal.
+- One unreadable file no longer stops the whole run (up to 10 allowed, each still listed as an error).
+- Embedding deployment raised from 50K to **325K tokens per minute** (2.02M quota free in East US) (`infra/modules/openai.bicep`, parameter `embeddingCapacity`). Billing is per token, so this costs nothing extra; it must fit your quota.
+
 ## Attachments and pasted pictures turned off
 
 Screenshots and files go to the AI exactly as uploaded and **cannot be masked**, so they are now **off by default**:

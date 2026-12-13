@@ -1,6 +1,9 @@
 param location string
 param openAiName string
 
+@description('Embedding throughput in thousands of tokens per minute. The nightly indexer embeds every changed ticket; 50 was too low and runs timed out. Billing is per token, so a higher limit costs nothing extra. Must fit within your quota.')
+param embeddingCapacity int = 325
+
 resource openAiAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
   name: openAiName
   location: location
@@ -21,7 +24,7 @@ resource embeddingDeployment 'Microsoft.CognitiveServices/accounts/deployments@2
   name: 'embedding'
   sku: {
     name: 'GlobalStandard'
-    capacity: 50
+    capacity: embeddingCapacity
   }
   properties: {
     model: {

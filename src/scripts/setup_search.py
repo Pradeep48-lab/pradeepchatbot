@@ -20,6 +20,7 @@ from azure.search.documents.indexes.models import (
     AzureOpenAIEmbeddingSkill,
     SearchIndexerSkillset,
     SearchIndexer,
+    IndexingParameters,
     IndexingSchedule,
     InputFieldMappingEntry,
     IndexProjectionMode,
@@ -178,6 +179,12 @@ def setup_search_pipeline():
         data_source_name="blob-datasource",
         target_index_name=index_name,
         skillset_name="document-skillset",
+        # One unreadable file (for example a damaged upload) used to stop the whole run, as on
+        # 30 Nov. Allow up to 10; each one still shows as an error in the run history.
+        parameters=IndexingParameters(max_failed_items=10, max_failed_items_per_batch=10),
+        # Daily at midnight. A run that embeds tickets stops after 2 hours (Azure's limit for
+        # indexers with a skillset); the next night carries on where it stopped. To clear a large
+        # backlog faster, press Run on the indexer in the portal (one run at a time).
         schedule=IndexingSchedule(
             interval=timedelta(days=1),
             start_time=next_midnight_utc

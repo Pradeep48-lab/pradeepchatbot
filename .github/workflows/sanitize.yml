@@ -59,6 +59,9 @@ jobs:
           RAW_CONTAINER: ${{ vars.RAW_CONTAINER_NAME || 'documents-raw' }}
           AZURE_LANGUAGE_ENDPOINT: "https://${{ vars.LANGUAGE_ACCOUNT_NAME || format('{0}-language', vars.OPENAI_ACCOUNT_NAME) }}.cognitiveservices.azure.com/"
           PII_LABEL_KEY: ${{ secrets.PII_LABEL_KEY }}
+          # Lets the script get a fresh GitHub sign-in token when Azure's expires (runs over an hour)
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_SEARCH_ENDPOINT: "https://${{ vars.SEARCH_SERVICE_NAME }}.search.windows.net"
           INDEXER_NAME: document-indexer
           # Tickets longer than this get rules-only masking at first (fast), marked "rules-only";
