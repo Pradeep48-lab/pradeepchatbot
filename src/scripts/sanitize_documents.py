@@ -25,6 +25,7 @@ PII_LABEL_KEY must be the same value as the App Service setting, so an ID gets t
 Run:
   python src/scripts/sanitize_documents.py --dry-run          # report only, change nothing
   python src/scripts/sanitize_documents.py --run-indexer      # mask, then re-index
+  python src/scripts/sanitize_documents.py --workers 10       # more files at the same time
 
 Settings (environment variables):
   AZURE_STORAGE_ACCOUNT_URL   https://<account>.blob.core.windows.net (required)
@@ -40,6 +41,7 @@ import io
 import logging
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -184,34 +186,48 @@ def _is_current(info: BlobInfo | None, raw_etag: str) -> bool:
         and info.metadata.get("mask_version") == MASK_VERSION and info.metadata.get("source_etag") == raw_etag
 
 
+def _parallel(items, work, workers: int, label: str, report: Report):
+    """Run work(item) for every item on `workers` threads; returns {item: result}, logging progress."""
+    results, done = {}, 0
+    if not items:
+        return results
+    with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="mask") as pool:
+        futures = {pool.submit(work, item): item for item in items}
+        for future in as_completed(futures):
+            results[futures[future]] = future.result()
+            done += 1
+            if done % 100 == 0 or done == len(items):
+                failed = sum(1 for r in results.values() if r[0] == "failed")
+                log.info("... %s: %d of %d done (%d failed so far)", label, done, len(items), failed)
+    return results
+
+
 def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
-        delete_removed: bool = True, remove_unsupported: bool = False) -> Report:
+        delete_removed: bool = True, remove_unsupported: bool = False, workers: int = 6) -> Report:
+    """One masking run. Files are processed `workers` at a time; each file is independent, and a file
+    whose masking fails is left exactly as it was and retried on the next run."""
     report = Report()
     clean_files = clean.list()
+    raw_files = raw.list()
 
     # 1. Unmasked files already in `documents`: keep the original in raw, mask in place
-    raw_files = raw.list()
     todo = sorted(n for n, i in clean_files.items() if i.metadata.get("masked") != "true")
     if todo:
         log.info("%d file(s) in the chatbot's container are not masked yet", len(todo))
-    for count, name in enumerate(todo, 1):
+    for name in [n for n in todo if file_kind(n) == "unsupported"]:      # PDFs etc.: quick, done here
+        report.unsupported.append(name)
+        if remove_unsupported:
+            if not dry_run:
+                if name not in raw_files:
+                    raw.write(name, clean.read(name), content_type=clean_files[name].content_type, overwrite=False)
+                clean.delete(name)
+            report.unsupported_removed.append(name)
+
+    def mask_in_place(name):
         info = clean_files[name]
-        if count % 100 == 0:
-            log.info("... %d of %d checked (%d failed so far)", count, len(todo), len(report.failed))
         try:
-            kind = file_kind(name)
-            if kind == "unsupported":
-                report.unsupported.append(name)
-                if remove_unsupported:
-                    if not dry_run:
-                        if name not in raw_files:
-                            raw.write(name, clean.read(name), content_type=info.content_type, overwrite=False)
-                        clean.delete(name)
-                    report.unsupported_removed.append(name)
-                continue
             if dry_run:
-                report.masked_in_place.append(name)
-                continue
+                return ("masked", 0)
             data = clean.read(name)
             masked = mask_file(name, data, mask_many)     # first, so a failure leaves everything as it was
             if name in raw_files:
@@ -221,15 +237,20 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
                 raw.write(name, data, content_type=info.content_type, overwrite=False)
                 raw_etag = raw.etag(name)
             clean.write(name, masked, _masked_metadata(raw_etag), info.content_type)
-            report.old_versions_deleted += clean.delete_old_versions(name)
-            report.masked_in_place.append(name)
+            return ("masked", clean.delete_old_versions(name))
         except Exception as e:
             log.error("Masking %s failed: %s: %s", name, type(e).__name__, e)
-            report.failed.append(name)
+            return ("failed", 0)
+
+    in_place = [n for n in todo if file_kind(n) != "unsupported"]
+    for name, (outcome, versions) in sorted(_parallel(in_place, mask_in_place, workers, "in place", report).items()):
+        (report.masked_in_place if outcome == "masked" else report.failed).append(name)
+        report.old_versions_deleted += versions
 
     # 2. New or changed originals in raw: write a masked copy to `documents`
     raw_files = raw.list()
     clean_files = clean.list()
+    from_raw = []
     for name, info in sorted(raw_files.items()):
         if _is_current(clean_files.get(name), info.etag) or name in report.masked_in_place or name in report.failed:
             continue
@@ -237,15 +258,23 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
             if name not in clean_files and name not in report.unsupported:
                 report.unsupported.append(name)
             continue
+        from_raw.append(name)
+
+    def mask_from_raw(name):
+        info = raw_files[name]
         try:
-            if not dry_run:
-                masked = mask_file(name, raw.read(name), mask_many)
-                clean.write(name, masked, _masked_metadata(info.etag), info.content_type)
-                report.old_versions_deleted += clean.delete_old_versions(name)
-            report.masked_from_raw.append(name)
+            if dry_run:
+                return ("masked", 0)
+            masked = mask_file(name, raw.read(name), mask_many)
+            clean.write(name, masked, _masked_metadata(info.etag), info.content_type)
+            return ("masked", clean.delete_old_versions(name))
         except Exception as e:
             log.error("Masking %s failed: %s: %s", name, type(e).__name__, e)
-            report.failed.append(name)
+            return ("failed", 0)
+
+    for name, (outcome, versions) in sorted(_parallel(from_raw, mask_from_raw, workers, "from raw", report).items()):
+        (report.masked_from_raw if outcome == "masked" else report.failed).append(name)
+        report.old_versions_deleted += versions
 
     # 3. Originals deleted from raw: remove their masked copy
     if delete_removed:
@@ -296,6 +325,8 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="report what would change, change nothing")
     parser.add_argument("--run-indexer", action="store_true", help="start the search indexer when files changed")
     parser.add_argument("--no-delete", action="store_true", help="keep masked copies whose original was deleted")
+    parser.add_argument("--workers", type=int, default=6,
+                        help="files processed at the same time (default 6; lower it if Language keeps throttling)")
     parser.add_argument("--remove-unsupported", action="store_true",
                         help="move PDFs and other files that can't be masked out of the chatbot's container")
     args = parser.parse_args(argv)
@@ -319,7 +350,8 @@ def main(argv=None) -> int:
 
     # strict: if Azure AI Language can't check a file, leave the file untouched and retry it next run
     report = run(raw, clean, lambda texts: pii.mask_many(texts, strict=True), dry_run=args.dry_run,
-                 delete_removed=not args.no_delete, remove_unsupported=args.remove_unsupported)
+                 delete_removed=not args.no_delete, remove_unsupported=args.remove_unsupported,
+                 workers=args.workers)
     print_report(report, args.dry_run)
 
     if args.run_indexer and report.changed and not args.dry_run:

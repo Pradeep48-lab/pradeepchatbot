@@ -150,3 +150,14 @@ def test_strict_mode_raises_when_language_fails():
         with pytest.raises(pii.LanguageCheckFailed):
             pii.mask_many(["Ravi Sharma"], strict=True)
         assert pii.mask_many(["Ravi Sharma, ravi@contoso.com"]) == ["Ravi Sharma, [EMAIL]"]   # chat: rules only
+
+
+def test_many_files_in_parallel():
+    files = {f"t{i:04}.txt": f"Ticket {i} from user{i}@contoso.com".encode() for i in range(300)}
+    raw, clean = FakeStore(), FakeStore(files)
+    report = sd.run(raw, clean, mask, workers=8)
+    assert len(report.masked_in_place) == 300 and not report.failed
+    assert report.masked_in_place == sorted(files)                    # report stays in a stable order
+    assert all(b"@contoso.com" not in clean.read(n) for n in files)
+    assert all(raw.read(n) == files[n] for n in files)
+    assert not sd.run(raw, clean, mask, workers=8).changed

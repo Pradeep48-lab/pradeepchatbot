@@ -18,7 +18,7 @@ logging. Push it to the **dev** branch first.
 | Logs | Knowledge-gap log lines no longer contain the question text | Logs should hold IDs, not content |
 | Search access | AI Search can read only the `documents` container, not the whole storage account | Least privilege |
 | Files in storage | Originals move to a restricted `documents-raw` container; `documents` (what the chatbot and index read) holds masked copies, refreshed nightly | Client data no longer sits raw in the chatbot's container or the search index |
-| Tests | 18 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
+| Tests | 19 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
 
 ## Files
 
@@ -29,7 +29,7 @@ logging. Push it to the **dev** branch first.
 | `infra/modules/language.bicep` | Azure AI Language resource (keys disabled, managed identity only) used to detect names and addresses |
 | `src/scripts/sanitize_documents.py` | Masks the files at rest: copies originals to `documents-raw`, writes masked text and Word files to `documents`, removes copies of deleted originals, deletes old blob versions, lists PDFs, starts the indexer. Safe to run repeatedly; `--dry-run` changes nothing. |
 | `.github/workflows/sanitize.yml` | Runs the script every night at 11:30 PM IST (before the 12:00 AM indexer), or by hand with Dry run / Remove unsupported options |
-| `tests/test_sanitize.py` | 9 tests (including: a file whose Azure AI Language check fails is left untouched and retried next run): first run masks in place and keeps the original; second run changes nothing; new, changed and deleted originals; PDFs reported and optionally removed; dry run; Word files |
+| `tests/test_sanitize.py` | 10 tests (including: 300 files masked in parallel; a file whose Azure AI Language check fails is left untouched and retried next run): first run masks in place and keeps the original; second run changes nothing; new, changed and deleted originals; PDFs reported and optionally removed; dry run; Word files |
 | `tests/test_pii.py` | 9 tests (including: 16-digit ticket numbers and 12-digit IDs are not mistaken for card or Aadhaar numbers): personal data, Azure IDs and secrets are hidden; technical values (IPs, event IDs, KB numbers, error codes, resource names) are kept; streaming masks the same way; Language failures fall back to the rules |
 | `CHANGES.md` | This file |
 
@@ -84,7 +84,7 @@ logging. Push it to the **dev** branch first.
 - **The old Search role at storage-account level is not removed by Bicep.** After step 3, delete it: Storage account → Access control (IAM) → Role assignments → the Search service's "Storage Blob Data Reader" at *This resource* scope (keep the one on the `documents` container).
 - **Change your upload process:** whoever or whatever uploads tickets must now upload to `documents-raw`. A file uploaded to `documents` by mistake is still caught: the next nightly run moves the original to `documents-raw` and masks it.
 - **New tickets appear in the chatbot after the nightly run** (11:30 PM mask, 12:00 AM index), as before. Run the workflow by hand to publish sooner.
-- **Large first run:** the job retries when Azure AI Language asks it to slow down. A file it still can't check is left untouched and listed under **Failed**; the next run retries it, so just run the workflow again until Failed is 0. Progress is logged every 100 files.
+- **Large first run:** the job retries when Azure AI Language asks it to slow down. A file it still can't check is left untouched and listed under **Failed**; the next run retries it, so just run the workflow again until Failed is 0. Progress is logged every 100 files. Files are processed 6 at a time (`--workers` changes this).
 - **PDFs can't be masked.** They are listed in the run log. Convert them to text or Word, or run with **Remove unsupported** to take them out of the chatbot (originals stay in `documents-raw`).
 - **Soft delete keeps deleted versions for 14 days.** The unmasked versions removed by the job can be restored by an admin during that time, then they are gone.
 - **Restrict `documents-raw`:** check its Access control (IAM) so only the admins who need originals have a Storage Blob Data role there (or above, at account or resource-group level).
@@ -102,4 +102,4 @@ logging. Push it to the **dev** branch first.
 | Log stream | No question text in knowledge-gap lines |
 | Open a ticket file in `documents` in the portal | Client emails, names and IDs are labels; the original is in `documents-raw` |
 | Masking workflow log | Counts of masked files, PDFs listed, "Started indexer document-indexer" |
-| GitHub Actions | "Run tests" step shows 18 passed |
+| GitHub Actions | "Run tests" step shows 19 passed |
