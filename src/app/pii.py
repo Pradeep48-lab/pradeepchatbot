@@ -214,7 +214,7 @@ _credential = None
 
 _token = None
 _token_lock = threading.Lock()
-# Counters the masking job prints in its progress lines (requests sent, and how many were throttled)
+# Counters of Language requests sent, and how many were throttled or timed out (for logging)
 stats = {"language_requests": 0, "throttled": 0, "timeouts": 0}
 _stats_lock = threading.Lock()
 
@@ -337,7 +337,7 @@ class LanguageCheckFailed(RuntimeError):
 def mask_many(texts: list[str], strict: bool = False, max_chars: int | None = None) -> list[str]:
     """Mask several texts together (fewer API calls). Rules always; Language when configured.
     strict=True raises LanguageCheckFailed instead of falling back to rules only (used by the
-    storage masking job, so a file is retried on the next run instead of being half masked).
+    caller can retry instead of using half-masked text).
     max_chars: longest text sent to Language (default PII_LANGUAGE_MAX_CHARS); longer ones get rules only."""
     limit = LANGUAGE_MAX_CHARS if max_chars is None else max_chars
     if not PII_MASKING:

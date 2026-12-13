@@ -137,13 +137,8 @@ Two layers: rules (secrets such as account keys, connection strings, SAS signatu
 
 Settings: `PII_MASKING` (`true`), `PII_MASK_AZURE_IDS` (`true`), `PII_LABEL_KEY` (optional; keeps ID suffixes the same across restarts), `PII_MIN_CONFIDENCE` (`0.8`), `PII_FAIL_OPEN` (`true` = rules only if Language is unreachable; `false` = hide the text). Tests: `python -m pytest tests -q` (run by `deploy_app.yml` before every deployment).
 
-### Masking the files in the storage account (`src/scripts/sanitize_documents.py`)
-Originals with client data are kept in the **`documents-raw`** container (only admins and the masking job can read it). The **`documents`** container, which the search indexer and the chatbot read, holds masked copies only.
-
-- **Upload new tickets to `documents-raw`.** Every night at 11:30 PM IST, `.github/workflows/sanitize.yml` masks new or changed files into `documents`, removes copies whose original was deleted, deletes old blob versions (which would still hold the unmasked text) and starts the indexer.
-- **First run:** files already in `documents` are copied to `documents-raw` and replaced by masked copies. Run the workflow by hand with **Dry run** ticked first to see the list.
-- Text files and Word (`.docx`) files are masked. PDFs and other files are listed in the run report; new ones are not published to `documents`, and existing ones stay until you run with **Remove unsupported** (originals are kept in `documents-raw`).
-- Uses the same masking as the app. The GitHub secret `PII_LABEL_KEY` is also set on the App Service by `deploy_app.yml`, so IDs get the same labels in files and in chat.
+### Files in the storage account
+Tickets and runbooks are stored **as they are** (unmasked) in the **`documents`** container, which the search indexer reads. Upload new tickets there. Client data is masked by the app at question time, before anything reaches the AI (see above); the storage account and the search index themselves hold the original text, so access to them should stay limited to admins.
 
 ### Infrastructure (Bicep)
 

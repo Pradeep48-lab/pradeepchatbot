@@ -1,3 +1,17 @@
+# Latest change: storage masking removed
+
+At the owner's request, files in storage and the search index are no longer masked. Everything below about the masking job, `documents-raw` and the nightly name check is history.
+
+Removed:
+- `src/scripts/sanitize_documents.py`, `.github/workflows/sanitize.yml` and `tests/test_sanitize.py`
+- The `documents-raw` container from Bicep (`storage.bicep`, `main.bicep`), and the GitHub roles only the masking job used: Storage Blob Data Contributor on `documents-raw`, Storage Blob Data Owner on `documents`, Cognitive Services User on Language (`roles.bicep`).
+
+Still in place: the app masks client data **at question time**, before the AI, Prompt Shields and the chat history see it (`pii.py`, `main.py`), with the same rules, Azure AI Language for names, and `PII_LABEL_KEY` labels. New tickets are uploaded straight to `documents`.
+
+A Bicep redeploy does **not** delete the existing `documents-raw` container or the old role assignments (deployments only add and update). Remove them by hand once the original tickets are back in `documents`.
+
+---
+
 # Changes in this update: data protection
 
 This update stops client data, Azure IDs and secrets from reaching the AI model, masks the files
@@ -19,6 +33,12 @@ logging. Push it to the **dev** branch first.
 | Search access | AI Search can read only the `documents` container, not the whole storage account | Least privilege |
 | Files in storage | Originals move to a restricted `documents-raw` container; `documents` (what the chatbot and index read) holds masked copies, refreshed nightly | Client data no longer sits raw in the chatbot's container or the search index |
 | Tests | 27 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
+
+## Masking job: no nightly schedule (run by hand)
+
+The masking workflow no longer runs every night; start it from **Actions → Mask client data in documents → Run workflow** after uploading tickets to `documents-raw`. The long-ticket name check now defaults to **0** per run, so a run only masks new or changed tickets unless you ask for more. Reason: Azure AI Language cost.
+
+What this means: a ticket uploaded to `documents-raw` stays invisible to the chatbot until someone runs the workflow (it then starts the indexer, so the ticket is searchable in about half an hour).
 
 ## Masking job: failed at the very end when starting the indexer
 
