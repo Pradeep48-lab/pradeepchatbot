@@ -298,10 +298,14 @@ def mask_many(texts: list[str], strict: bool = False) -> list[str]:
     batches = [flat[i:i + _DOCS_PER_REQUEST] for i in range(0, len(flat), _DOCS_PER_REQUEST)]
     masked = {k: list(ps) for k, ps in split.items()}
     failed = set()
-    futures = [(b, _pool.submit(_detect, [p for _, _, p in b])) for b in batches]
+    if len(batches) == 1:      # the usual case (one short ticket): call directly, on this thread
+        futures = [(batches[0], None)]
+    else:
+        futures = [(b, _pool.submit(_detect, [p for _, _, p in b])) for b in batches]
     for batch, future in futures:
         try:
-            for (k, j, p), entities in zip(batch, future.result()):
+            found = future.result() if future else _detect([p for _, _, p in batch])
+            for (k, j, p), entities in zip(batch, found):
                 masked[k][j] = _apply(p, entities)
         except Exception as e:
             log.warning("PII detection failed, using rules only: %s: %s", type(e).__name__, e)
