@@ -102,3 +102,21 @@ def test_ticket_numbers_and_ids_are_not_mistaken_for_cards():
         assert pii.mask_rules(text) == text, text
     assert pii.mask_rules("card number 4111111111111111") == "card number [CARD]"
     assert pii.mask_rules("Aadhaar 482173659012") == "Aadhaar [AADHAAR]"
+
+
+def test_sign_in_token_is_reused():
+    import time
+    from types import SimpleNamespace
+
+    class Credential:
+        calls = 0
+
+        def get_token(self, scope):
+            Credential.calls += 1
+            return SimpleNamespace(token="t", expires_on=time.time() + 3600)
+
+    pii.configure(Credential())
+    for _ in range(50):
+        assert pii._bearer() == "t"
+    assert Credential.calls == 1
+    pii.configure(None)

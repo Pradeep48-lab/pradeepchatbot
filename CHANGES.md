@@ -18,7 +18,7 @@ logging. Push it to the **dev** branch first.
 | Logs | Knowledge-gap log lines no longer contain the question text | Logs should hold IDs, not content |
 | Search access | AI Search can read only the `documents` container, not the whole storage account | Least privilege |
 | Files in storage | Originals move to a restricted `documents-raw` container; `documents` (what the chatbot and index read) holds masked copies, refreshed nightly | Client data no longer sits raw in the chatbot's container or the search index |
-| Tests | 19 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
+| Tests | 20 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
 
 ## Files
 
@@ -102,4 +102,4 @@ logging. Push it to the **dev** branch first.
 | Log stream | No question text in knowledge-gap lines |
 | Open a ticket file in `documents` in the portal | Client emails, names and IDs are labels; the original is in `documents-raw` |
 | Masking workflow log | Counts of masked files, PDFs listed, "Started indexer document-indexer" |
-| GitHub Actions | "Run tests" step shows 19 passed |
+| GitHub Actions | "Run tests" step shows 20 passed |

@@ -185,10 +185,25 @@ _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="pii")
 _credential = None
 
 
+_token = None
+_token_lock = threading.Lock()
+
+
 def configure(credential) -> None:
     """Give the module the app's managed identity (DefaultAzureCredential)."""
-    global _credential
+    global _credential, _token
     _credential = credential
+    _token = None
+
+
+def _bearer() -> str:
+    """One sign-in token, reused until 5 minutes before it expires. Without this, every Language
+    request asked for a new token, which on a GitHub runner starts the Azure CLI each time."""
+    global _token
+    with _token_lock:
+        if _token is None or _token.expires_on - time.time() < 300:
+            _token = _credential.get_token("https://cognitiveservices.azure.com/.default")
+        return _token.token
 
 
 def language_enabled() -> bool:
@@ -216,7 +231,7 @@ def _pieces(text: str) -> list[str]:
 
 def _detect(pieces: list[str]) -> list[list[dict]]:
     """Call the Language API for up to _DOCS_PER_REQUEST pieces; returns the kept entities per piece."""
-    token = _credential.get_token("https://cognitiveservices.azure.com/.default")
+    token = _bearer()
     body = {
         "kind": "PiiEntityRecognition",
         "parameters": {"modelVersion": "latest", "domain": "none"},
@@ -226,7 +241,7 @@ def _detect(pieces: list[str]) -> list[list[dict]]:
         response = httpx.post(
             f"{LANGUAGE_ENDPOINT}/language/:analyze-text",
             params={"api-version": LANGUAGE_API_VERSION},
-            headers={"Authorization": f"Bearer {token.token}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             json=body,
             timeout=30,
         )
