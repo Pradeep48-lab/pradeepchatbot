@@ -121,7 +121,7 @@ The legacy bot broke when Azure retired features it used. Version 2 avoids that 
 | Minimal API surface | `/docs`, `/redoc` and `/openapi.json` are off; `/history/{id}` returns only the fields the UI needs; `/source/...` only opens files that were retrieved for the user's own answer. |
 
 ### Personal data (PII) masking (`src/app/pii.py`)
-Client details in tickets (emails, phone numbers, names) are masked before they reach the model, the chat history or the logs.
+Client details in tickets (emails, phone numbers, Azure IDs, secrets) are masked before they reach the model, the chat history or the logs. People's names and addresses are not masked (planned feature).
 
 | Where | What happens |
 |---|---|
@@ -133,9 +133,9 @@ Client details in tickets (emails, phone numbers, names) are masked before they 
 | Chat history | Deleted automatically after 90 days (`historyRetentionDays` in `main.bicep`) |
 | **Screenshots and files** | **Turned off** (`ALLOW_ATTACHMENTS=false`, Bicep `allowAttachments`): they can't be masked. Turn on in dev only. |
 
-Two layers: rules (secrets such as account keys, connection strings, SAS signatures, tokens and private keys; Azure IDs such as tenant, subscription, app and object IDs and `*.onmicrosoft.com` domains, shown as `[SUBSCRIPTION_ID-7c1e]` where the same suffix means the same ID; emails, phone numbers, card numbers, Aadhaar, PAN; always on) and Azure AI Language (people's names and addresses; when `AZURE_LANGUAGE_ENDPOINT` is set, deployed by `enablePiiDetection`). Values engineers need are kept: IP addresses (unless `PII_MASK_IP_ADDRESSES=true`), resource group and resource names, event IDs, KB and ticket numbers, error codes.
+Rules (secrets such as account keys, connection strings, SAS signatures, tokens and private keys; Azure IDs such as tenant, subscription, app and object IDs and `*.onmicrosoft.com` domains, shown as `[SUBSCRIPTION_ID-7c1e]` where the same suffix means the same ID; emails, phone numbers, card numbers, Aadhaar, PAN;; always on, no cost). People's names and street addresses are **not** masked; that needs a language model and is planned as a separate feature. Values engineers need are kept: IP addresses (unless `PII_MASK_IP_ADDRESSES=true`), resource group and resource names, event IDs, KB and ticket numbers, error codes.
 
-Settings: `PII_MASKING` (`true`), `PII_MASK_AZURE_IDS` (`true`), `PII_LABEL_KEY` (optional; keeps ID suffixes the same across restarts), `PII_MIN_CONFIDENCE` (`0.8`), `PII_FAIL_OPEN` (`true` = rules only if Language is unreachable; `false` = hide the text). Tests: `python -m pytest tests -q` (run by `deploy_app.yml` before every deployment).
+Settings: `PII_MASKING` (`true`), `PII_MASK_AZURE_IDS` (`true`), `PII_LABEL_KEY` (optional; keeps ID suffixes the same across restarts). Tests: `python -m pytest tests -q` (run by `deploy_app.yml` before every deployment).
 
 ### Files in the storage account
 Tickets and runbooks are stored **as they are** (unmasked) in the **`documents`** container, which the search indexer reads. Upload new tickets there. Client data is masked by the app at question time, before anything reaches the AI (see above); the storage account and the search index themselves hold the original text, so access to them should stay limited to admins.

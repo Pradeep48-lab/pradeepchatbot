@@ -1,61 +1,24 @@
 """Personal data (PII), secret and Azure ID masking: one gate in front of the model, the chat history and the logs.
 
-Two layers:
-1. Rules (always on, no cost): secrets (keys, connection strings, SAS signatures, tokens, private
-   keys), Azure IDs (tenant, subscription, app and object IDs, *.onmicrosoft.com domains), emails,
-   phone numbers, card numbers (Luhn-checked), Aadhaar, PAN, and optionally IP addresses. Replaced with labels such as [EMAIL], so the model still knows
-   what kind of value was there ("the customer's email bounced").
-2. Azure AI Language PII detection (when AZURE_LANGUAGE_ENDPOINT is set): also finds people's
-   names and postal addresses, which rules can't. Called with the app's managed identity (no key).
-   Results are cached per text, so a popular ticket is only sent once per app restart.
+Rules only (always on, no cost, no outside calls): secrets (keys, connection strings, SAS signatures,
+tokens, private keys), Azure IDs (tenant, subscription, app and object IDs, *.onmicrosoft.com
+domains), emails, phone numbers, card numbers (Luhn-checked), Aadhaar, PAN, and optionally IP
+addresses. Each is replaced with a label such as [EMAIL], so the model still knows what kind of value
+was there ("the customer's email bounced").
 
-If the Language service can't be reached, the rules still run and the failure is logged
-(PII_FAIL_OPEN=false makes the app hide the whole text instead).
-
-Screenshots can't be masked here: the model reads images as they are.
+People's names and street addresses are NOT masked: that needs a language model (for example Azure
+AI Language or Presidio) and is planned as a separate feature.
 """
 import hashlib
 import hmac
 import logging
 import os
 import re
-import threading
-import time
-from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
-
-import httpx
 
 log = logging.getLogger("chatbot.pii")
 
 PII_MASKING = os.environ.get("PII_MASKING", "true").lower() == "true"
-LANGUAGE_ENDPOINT = os.environ.get("AZURE_LANGUAGE_ENDPOINT", "").rstrip("/")
-LANGUAGE_API_VERSION = os.environ.get("LANGUAGE_API_VERSION", "2023-04-01")
 MASK_IP_ADDRESSES = os.environ.get("PII_MASK_IP_ADDRESSES", "false").lower() == "true"  # IPs often needed to troubleshoot
-MIN_CONFIDENCE = float(os.environ.get("PII_MIN_CONFIDENCE", "0.8"))
-PII_FAIL_OPEN = os.environ.get("PII_FAIL_OPEN", "true").lower() == "true"
-LANGUAGE_MAX_CHARS = int(os.environ.get("PII_LANGUAGE_MAX_CHARS", "100000"))  # longer texts: rules only after this
-
-_DOC_CHARS = 5000          # Language API limit is 5,120 characters per document
-_DOCS_PER_REQUEST = 5
-_RETRIES = 4               # retries on 429 / 5xx before giving up on a batch
-_CACHE_SIZE = 2000
-
-# Language categories we mask, and the label each becomes. Everything else (organisations,
-# product names, dates, URLs) is left alone because engineers need it.
-_LANGUAGE_LABELS = {
-    "Person": "[PERSON]",
-    "Email": "[EMAIL]",
-    "PhoneNumber": "[PHONE]",
-    "Address": "[ADDRESS]",
-    "CreditCardNumber": "[CARD]",
-    "INUniqueIdentificationNumber": "[AADHAAR]",
-    "INPermanentAccount": "[PAN]",
-    "USSocialSecurityNumber": "[SSN]",
-    "InternationalBankingAccountNumber": "[IBAN]",
-}
-if MASK_IP_ADDRESSES:
-    _LANGUAGE_LABELS["IPAddress"] = "[IP]"
 
 # ---------------------------------------------------------------------------
 # Reading text files
@@ -203,202 +166,11 @@ def mask_rules(text: str, context: str = "") -> str:
     return text
 
 
-# ---------------------------------------------------------------------------
-# Layer 2: Azure AI Language PII detection (names, addresses)
-# ---------------------------------------------------------------------------
-_cache: "OrderedDict[str, str]" = OrderedDict()
-_cache_lock = threading.Lock()
-_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="pii")
-_credential = None
-
-
-_token = None
-_token_lock = threading.Lock()
-# Counters of Language requests sent, and how many were throttled or timed out (for logging)
-stats = {"language_requests": 0, "throttled": 0, "timeouts": 0}
-_stats_lock = threading.Lock()
-
-
-def _count(key: str) -> None:
-    with _stats_lock:
-        stats[key] += 1
-
-
-def configure(credential) -> None:
-    """Give the module the app's managed identity (DefaultAzureCredential)."""
-    global _credential, _token
-    _credential = credential
-    _token = None
-
-
-def _bearer() -> str:
-    """One sign-in token, reused until 5 minutes before it expires. Without this, every Language
-    request asked for a new token, which on a GitHub runner starts the Azure CLI each time."""
-    global _token
-    with _token_lock:
-        if _token is None or _token.expires_on - time.time() < 300:
-            _token = _credential.get_token("https://cognitiveservices.azure.com/.default")
-        return _token.token
-
-
-def language_enabled() -> bool:
-    return PII_MASKING and bool(LANGUAGE_ENDPOINT) and _credential is not None
-
-
-def _pieces(text: str) -> list[str]:
-    """Split on line breaks into pieces of at most _DOC_CHARS (the API's per-document limit)."""
-    out, current = [], ""
-    for line in text.splitlines(keepends=True):
-        while len(line) > _DOC_CHARS:
-            if current:
-                out.append(current)
-                current = ""
-            out.append(line[:_DOC_CHARS])
-            line = line[_DOC_CHARS:]
-        if len(current) + len(line) > _DOC_CHARS:
-            out.append(current)
-            current = ""
-        current += line
-    if current:
-        out.append(current)
-    return out
-
-
-def _detect(pieces: list[str]) -> list[list[dict]]:
-    """Call the Language API for up to _DOCS_PER_REQUEST pieces; returns the kept entities per piece."""
-    token = _bearer()
-    body = {
-        "kind": "PiiEntityRecognition",
-        "parameters": {"modelVersion": "latest", "domain": "none"},
-        "analysisInput": {"documents": [{"id": str(i), "language": "en", "text": p} for i, p in enumerate(pieces)]},
-    }
-    for attempt in range(_RETRIES + 1):
-        _count("language_requests")
-        try:
-            response = httpx.post(
-                f"{LANGUAGE_ENDPOINT}/language/:analyze-text",
-                params={"api-version": LANGUAGE_API_VERSION},
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                json=body,
-                timeout=60,
-            )
-        except (httpx.TimeoutException, httpx.TransportError):
-            # The service was slow to reply or the connection dropped: wait and try again
-            _count("timeouts")
-            if attempt < _RETRIES:
-                time.sleep(2 ** (attempt + 1))
-                continue
-            raise
-        # Too many requests or a temporary server error: wait (as long as the service asks) and retry
-        if response.status_code == 429:
-            _count("throttled")
-        if (response.status_code == 429 or response.status_code >= 500) and attempt < _RETRIES:
-            try:
-                wait = float(response.headers.get("Retry-After", ""))
-            except ValueError:
-                wait = 2 ** (attempt + 1)
-            time.sleep(min(max(wait, 1), 60))
-            continue
-        break
-    response.raise_for_status()
-    results = response.json().get("results") or {}
-    found: list[list[dict]] = [[] for _ in pieces]
-    for doc in results.get("documents") or []:
-        found[int(doc["id"])] = [
-            e for e in doc.get("entities") or []
-            if e.get("category") in _LANGUAGE_LABELS and e.get("confidenceScore", 0) >= MIN_CONFIDENCE
-        ]
-    if results.get("errors"):
-        first = results["errors"][0].get("error") or {}
-        inner = first.get("innererror") or {}
-        reason = inner.get("code") or first.get("code") or "unknown"
-        detail = inner.get("message") or first.get("message") or ""
-        raise RuntimeError(f"{len(results['errors'])} document(s) failed in PII detection: {reason}: {detail[:200]}")
-    return found
-
-
-def _apply(piece: str, entities: list[dict]) -> str:
-    # Replace by the detected text (longest first) so offsets and encodings don't matter
-    for e in sorted(entities, key=lambda e: len(e.get("text", "")), reverse=True):
-        value = e.get("text", "")
-        if e.get("category") in _LANGUAGE_LABELS and len(value.strip()) >= 2:
-            piece = piece.replace(value, _LANGUAGE_LABELS[e["category"]])
-    return piece
-
-
-def _key(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
-
-
-class LanguageCheckFailed(RuntimeError):
-    """Raised by mask_many(strict=True) when Azure AI Language could not check every text."""
-
-
-def mask_many(texts: list[str], strict: bool = False, max_chars: int | None = None) -> list[str]:
-    """Mask several texts together (fewer API calls). Rules always; Language when configured.
-    strict=True raises LanguageCheckFailed instead of falling back to rules only (used by the
-    caller can retry instead of using half-masked text).
-    max_chars: longest text sent to Language (default PII_LANGUAGE_MAX_CHARS); longer ones get rules only."""
-    limit = LANGUAGE_MAX_CHARS if max_chars is None else max_chars
+def mask_many(texts: list[str]) -> list[str]:
+    """Mask several texts with the rules (kept as a list call so callers stay simple)."""
     if not PII_MASKING:
         return list(texts)
-    results = [mask_rules(t) for t in texts]
-    if not language_enabled():
-        return results
-
-    todo: dict[str, str] = {}                       # cache key -> rule-masked text still to check
-    for i, t in enumerate(results):
-        if not t.strip() or len(t) > limit:
-            continue
-        k = _key(t)
-        with _cache_lock:
-            if k in _cache:
-                _cache.move_to_end(k)
-                results[i] = _cache[k]
-                continue
-        todo[k] = t
-    if not todo:
-        return results
-
-    split = {k: _pieces(t) for k, t in todo.items()}
-    # Pieces that are only blank lines or spaces are kept as they are: Language rejects empty documents
-    flat = [(k, j, p) for k, ps in split.items() for j, p in enumerate(ps) if p.strip()]
-    batches = [flat[i:i + _DOCS_PER_REQUEST] for i in range(0, len(flat), _DOCS_PER_REQUEST)]
-    masked = {k: list(ps) for k, ps in split.items()}
-    failed = set()
-    last_error = ""
-    if len(batches) == 1:      # the usual case (one short ticket): call directly, on this thread
-        futures = [(batches[0], None)]
-    else:
-        futures = [(b, _pool.submit(_detect, [p for _, _, p in b])) for b in batches]
-    for batch, future in futures:
-        try:
-            found = future.result() if future else _detect([p for _, _, p in batch])
-            for (k, j, p), entities in zip(batch, found):
-                masked[k][j] = _apply(p, entities)
-        except Exception as e:
-            last_error = f"{type(e).__name__}: {e}"
-            log.warning("PII detection failed, using rules only: %s", last_error)
-            failed.update(k for k, _, _ in batch)
-
-    if failed and strict:
-        raise LanguageCheckFailed(f"Azure AI Language could not check {len(failed)} text(s): {last_error}")
-    done = {}
-    for k in todo:
-        if k in failed:
-            done[k] = todo[k] if PII_FAIL_OPEN else "[Content hidden: personal-data check unavailable]"
-            continue
-        done[k] = "".join(masked[k])
-        with _cache_lock:
-            _cache[k] = done[k]
-            _cache.move_to_end(k)
-            while len(_cache) > _CACHE_SIZE:
-                _cache.popitem(last=False)
-    for i, t in enumerate(results):
-        k = _key(t) if t.strip() and len(t) <= limit else None
-        if k in done:
-            results[i] = done[k]
-    return results
+    return [mask_rules(t) for t in texts]
 
 
 def mask_text(text: str) -> str:

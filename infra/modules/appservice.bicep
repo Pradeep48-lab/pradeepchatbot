@@ -35,8 +35,6 @@ param contentSafetyEndpoint string = ''
 @description('Allow attachments and pasted pictures in the chat (dev only).')
 param allowAttachments bool = false
 
-@description('Azure AI Language endpoint for masking names and addresses. Empty = rules-only masking.')
-param languageEndpoint string = ''
 
 @description('Blob endpoint of the storage account that holds the source documents, e.g. https://<name>.blob.core.windows.net')
 param storageAccountUrl string
@@ -81,10 +79,6 @@ resource appServiceApp 'Microsoft.Web/sites@2022-09-01' = {
         {
           name: 'AZURE_CONTENT_SAFETY_ENDPOINT'
           value: contentSafetyEndpoint
-        }
-        {
-          name: 'AZURE_LANGUAGE_ENDPOINT'
-          value: languageEndpoint
         }
         {
           name: 'ALLOW_ATTACHMENTS'

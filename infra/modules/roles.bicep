@@ -7,8 +7,6 @@ param searchAccountId string
 param cosmosAccountId string
 @description('Content Safety resource ID; empty when Prompt Shields is turned off.')
 param contentSafetyAccountId string = ''
-@description('Azure AI Language resource ID; empty when PII detection is turned off.')
-param languageAccountId string = ''
 
 var roleCognitiveServicesOpenAIUser = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
 var roleCognitiveServicesUser = 'a97b65f3-24c7-4388-baec-2e87135dc908'
@@ -51,21 +49,6 @@ resource appDocumentsReaderRole 'Microsoft.Authorization/roleAssignments@2022-04
   properties: {
     principalId: appPrincipalId
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleStorageBlobDataReader)
-    principalType: 'ServicePrincipal'
-  }
-}
-
-resource languageAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = if (!empty(languageAccountId)) {
-  name: empty(languageAccountId) ? 'none' : last(split(languageAccountId, '/'))
-}
-
-// App -> Azure AI Language: mask names and addresses with its managed identity
-resource appLanguageRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(languageAccountId)) {
-  name: guid(appPrincipalId, languageAccountId, roleCognitiveServicesUser)
-  scope: languageAccount
-  properties: {
-    principalId: appPrincipalId
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleCognitiveServicesUser)
     principalType: 'ServicePrincipal'
   }
 }

@@ -41,7 +41,6 @@ from assistant import (
     validate_attachments,
 )
 from pii import StreamMasker, decode_text, mask_many, mask_rules, mask_text
-import pii
 from security import (
     CONTENT_SAFETY_ENDPOINT,
     PROMPT_SHIELD_FAIL_OPEN,
@@ -61,7 +60,6 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 # 2. Automatically grab the Managed Identity credentials
 credential = DefaultAzureCredential()
-pii.configure(credential)   # personal-data masking uses the same managed identity
 
 # 3. Load Environment Variables
 AZURE_OPENAI_ENDPOINT = os.environ.get("AZURE_OPENAI_ENDPOINT")
@@ -639,7 +637,7 @@ async def prepare_turn(payload: ChatRequest, request: Request) -> Turn:
     if limit_error:
         raise HTTPException(status_code=429, detail=limit_error)
 
-    # Personal data (emails, phone numbers, names...) is masked before it reaches the model,
+    # Personal data (emails, phone numbers, IDs, secrets) is masked before it reaches the model,
     # the chat history or the logs. Screenshots can't be masked: the model reads them as they are.
     masked = await asyncio.to_thread(mask_many, [question] + [t["content"] for t in texts])
     question = masked[0]

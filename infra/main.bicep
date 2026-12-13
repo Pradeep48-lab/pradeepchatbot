@@ -16,12 +16,6 @@ param enablePromptShields bool = true
 @description('Name (and subdomain) of the Content Safety resource. Must be globally unique.')
 param contentSafetyName string = '${openAiName}-safety'
 
-@description('Deploy Azure AI Language so the app also masks people\'s names and addresses (emails, phone numbers and ID numbers are masked by rules either way).')
-param enablePiiDetection bool = true
-
-@description('Name (and subdomain) of the Azure AI Language resource. Must be globally unique.')
-param languageName string = '${openAiName}-language'
-
 @description('Allow screenshots, pasted pictures and file attachments in the chat. Off by default: they reach the AI unmasked. Turn on only in dev.')
 param allowAttachments bool = false
 
@@ -41,14 +35,6 @@ module contentSafety 'modules/contentsafety.bicep' = if (enablePromptShields) {
   params: {
     location: location
     contentSafetyName: contentSafetyName
-  }
-}
-
-module language 'modules/language.bicep' = if (enablePiiDetection) {
-  name: 'languageDeploy'
-  params: {
-    location: location
-    languageName: languageName
   }
 }
 
@@ -104,7 +90,6 @@ module appService 'modules/appservice.bicep' = {
     cosmosDbName: 'chatdb'
     cosmosContainer: 'history'
     contentSafetyEndpoint: enablePromptShields ? contentSafety!.outputs.endpoint : ''
-    languageEndpoint: enablePiiDetection ? language!.outputs.endpoint : ''
     allowAttachments: allowAttachments
     // setup_search.py points the indexer at the 'documents' container
     storageAccountUrl: 'https://${storageAccountName}.blob.${environment().suffixes.storage}'
@@ -123,6 +108,5 @@ module roles 'modules/roles.bicep' = {
     searchAccountId: search.outputs.id
     cosmosAccountId: cosmos.outputs.id
     contentSafetyAccountId: enablePromptShields ? contentSafety!.outputs.id : ''
-    languageAccountId: enablePiiDetection ? language!.outputs.id : ''
   }
 }
