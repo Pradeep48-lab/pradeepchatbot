@@ -1,6 +1,9 @@
 param location string
 param cosmosAccountName string
 
+@description('Days chat history is kept before Cosmos DB deletes it automatically (time to live). -1 keeps it forever.')
+param historyRetentionDays int = 90
+
 resource cosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
   name: cosmosAccountName
   location: location
@@ -49,6 +52,9 @@ resource sqlContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/contai
         ]
         kind: 'Hash'
       }
+      // Chat history (questions, answers, summaries) expires automatically. This also applies to
+      // existing items: anything older than the limit is deleted shortly after this is deployed.
+      defaultTtl: historyRetentionDays > 0 ? historyRetentionDays * 86400 : -1
     }
   }
 }

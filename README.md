@@ -120,6 +120,31 @@ The legacy bot broke when Azure retired features it used. Version 2 avoids that 
 | Self-hosted front-end assets | Tailwind (pre-built), Font Awesome, marked and DOMPurify are served from `static/vendor/`, not CDNs. `deploy_app.yml` rebuilds `tailwind.css` on every deployment. |
 | Minimal API surface | `/docs`, `/redoc` and `/openapi.json` are off; `/history/{id}` returns only the fields the UI needs; `/source/...` only opens files that were retrieved for the user's own answer. |
 
+### Personal data (PII) masking (`src/app/pii.py`)
+Client details in tickets (emails, phone numbers, names) are masked before they reach the model, the chat history or the logs.
+
+| Where | What happens |
+|---|---|
+| Questions and pasted text or logs | Masked before the model sees them |
+| Retrieved sections and whole tickets | Masked before the model, Prompt Shields and the chat history |
+| Answers | Masked again as they stream and before they are saved |
+| Source viewer and Download | Text files open and download masked (`PII_MASK_SOURCE_VIEWER`, default `true`). PDF, Word and other binary files can't be masked, so their download is off (`ALLOW_ORIGINAL_DOWNLOAD`, default `false`); admins can get originals in the portal |
+| Logs | Knowledge-gap lines no longer contain the question text |
+| Chat history | Deleted automatically after 90 days (`historyRetentionDays` in `main.bicep`) |
+| **Screenshots** | **Not masked**: the model reads images as they are. Answers are still masked on the way out. |
+
+Two layers: rules (secrets such as account keys, connection strings, SAS signatures, tokens and private keys; Azure IDs such as tenant, subscription, app and object IDs and `*.onmicrosoft.com` domains, shown as `[SUBSCRIPTION_ID-7c1e]` where the same suffix means the same ID; emails, phone numbers, card numbers, Aadhaar, PAN; always on) and Azure AI Language (people's names and addresses; when `AZURE_LANGUAGE_ENDPOINT` is set, deployed by `enablePiiDetection`). Values engineers need are kept: IP addresses (unless `PII_MASK_IP_ADDRESSES=true`), resource group and resource names, event IDs, KB and ticket numbers, error codes.
+
+Settings: `PII_MASKING` (`true`), `PII_MASK_AZURE_IDS` (`true`), `PII_LABEL_KEY` (optional; keeps ID suffixes the same across restarts), `PII_MIN_CONFIDENCE` (`0.8`), `PII_FAIL_OPEN` (`true` = rules only if Language is unreachable; `false` = hide the text). Tests: `python -m pytest tests -q` (run by `deploy_app.yml` before every deployment).
+
+### Masking the files in the storage account (`src/scripts/sanitize_documents.py`)
+Originals with client data are kept in the **`documents-raw`** container (only admins and the masking job can read it). The **`documents`** container, which the search indexer and the chatbot read, holds masked copies only.
+
+- **Upload new tickets to `documents-raw`.** Every night at 11:30 PM IST, `.github/workflows/sanitize.yml` masks new or changed files into `documents`, removes copies whose original was deleted, deletes old blob versions (which would still hold the unmasked text) and starts the indexer.
+- **First run:** files already in `documents` are copied to `documents-raw` and replaced by masked copies. Run the workflow by hand with **Dry run** ticked first to see the list.
+- Text files and Word (`.docx`) files are masked. PDFs and other files are listed in the run report; new ones are not published to `documents`, and existing ones stay until you run with **Remove unsupported** (originals are kept in `documents-raw`).
+- Uses the same masking as the app. The GitHub secret `PII_LABEL_KEY` is also set on the App Service by `deploy_app.yml`, so IDs get the same labels in files and in chat.
+
 ### Infrastructure (Bicep)
 
 | Resource | Hardening |
@@ -187,7 +212,6 @@ Each answer cites the original files it used:
 | **Similar closed tickets** | Knowledge-base results whose file name looks like a ticket are shown as cards with the extracted **Resolution** line. Name ticket files like `ticket-1234-closed.md`, `INC0012345 - VPN drops.pdf` or `Case 5512.docx`, and include a `Resolution:` line. | `TICKET_TITLE_PATTERN` (regex) |
 | **Confidence (internal)** | The best semantic ranker score is still used to tell the model how well the documents match, so weak matches get a cautious answer. No badge is shown to users. | `CONFIDENCE_HIGH_SCORE`, `CONFIDENCE_MEDIUM_SCORE` |
 | **Suggested next questions** | **Off by default.** When enabled, three follow-up questions appear under each answer. | `ENABLE_SUGGESTIONS` (`false`; set to `true` to turn on) |
-| **Draft customer reply** | **Off by default** (no button, and `/draft-reply` returns 404). When enabled, turns a saved answer into a customer-ready email with internal details removed. | `ENABLE_DRAFT_REPLY` (`false`; set to `true` to turn on) |
 | **Feedback** | Removed from the UI (no thumbs up/down). The `/feedback` API still exists for a future re-enable. | — |
 
 **Finding knowledge gaps:** every question the documents couldn't answer is saved with `not_found: true` and logged as `Knowledge gap: question=… searched=…`. In Cosmos DB Data Explorer, query

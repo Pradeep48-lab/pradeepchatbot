@@ -1,5 +1,5 @@
 """AI helpers for the chatbot: query rewriting, attachments, similar tickets,
-confidence scoring, follow-up suggestions and customer reply drafts.
+confidence scoring and follow-up suggestions.
 
 Every helper that calls the model degrades gracefully: if the call fails,
 the chat still answers (without that extra feature) and the error is logged.
@@ -343,37 +343,3 @@ def suggest_followups(openai_client, question: str, answer: str) -> list[str]:
     except Exception as e:
         log.warning("Follow-up suggestions failed: %s: %s", type(e).__name__, e)
         return []
-
-
-# ---------------------------------------------------------------------------
-# Customer reply drafts
-# ---------------------------------------------------------------------------
-DRAFT_PROMPT = """You write customer-facing support emails for a Microsoft cloud services team.
-Turn the engineer's internal answer into a clear, polite email to the customer.
-
-- Start with "Hi {name}," using the customer name provided, or "Hi [Customer name]," if none.
-- One short opening line acknowledging the issue, then the steps or explanation in plain language.
-- Use numbered steps for anything the customer must do. Keep technical terms the customer needs.
-- REMOVE all internal details: internal ticket numbers, internal file or document names, internal tool
-  names, IP addresses, server names, employee names, and notes meant only for engineers.
-- Remove citation markers such as [1] or [2][3].
-- Do not promise timelines or outcomes that the answer doesn't support.
-- End with an offer to help further and "Best regards," followed by "[Your name]".
-- Plain text only, no Markdown headings or bold."""
-
-
-def draft_customer_reply(openai_client, question: str, answer: str, customer_name: str | None) -> str:
-    name = _one_line(customer_name, 60) if customer_name else ""
-    response = openai_client.chat.completions.create(
-        model=CHAT_DEPLOYMENT,
-        messages=[
-            {"role": "system", "content": DRAFT_PROMPT},
-            {"role": "user", "content": (
-                f"Customer name: {name or '(not provided)'}\n\n"
-                f"Engineer's question:\n{question[:1500]}\n\nInternal answer:\n{answer[:5000]}"
-            )},
-        ],
-        temperature=0.4,
-        max_completion_tokens=700,
-    )
-    return (response.choices[0].message.content or "").strip()

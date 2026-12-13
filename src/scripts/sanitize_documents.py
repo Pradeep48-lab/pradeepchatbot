@@ -1,0 +1,325 @@
+"""Mask personal data, Azure IDs and secrets in the files the chatbot reads.
+
+Two containers:
+  documents-raw  originals; only a few admins and this job can read it
+  documents      masked copies; the search indexer and the chatbot read only this
+
+What one run does (safe to run again and again):
+  1. Files already in `documents` that are not masked yet (the first run, or a file uploaded
+     there by mistake): the original is copied to `documents-raw`, then replaced by a masked copy.
+  2. Files in `documents-raw` that are new or changed since the last run: a masked copy is
+     written to `documents`.
+  3. Files deleted from `documents-raw`: their masked copy is removed from `documents`.
+  4. After a masked copy is written, older versions of that file in `documents` are deleted,
+     because blob versioning would otherwise keep the unmasked text.
+  5. Optionally starts the search indexer so the index is rebuilt from the masked files.
+
+Text files and Word (.docx) files are masked. PDFs and other files can't be edited safely; they
+are listed in the report. New ones in `documents-raw` are not copied to `documents`; ones already
+in `documents` are left there unless --remove-unsupported is given (the original is kept in raw).
+
+Masking uses src/app/pii.py, the same rules and Azure AI Language check the app uses.
+PII_LABEL_KEY must be the same value as the App Service setting, so an ID gets the same label
+(for example [SUBSCRIPTION_ID-7c1e]) in the files and in the chat.
+
+Run:
+  python src/scripts/sanitize_documents.py --dry-run          # report only, change nothing
+  python src/scripts/sanitize_documents.py --run-indexer      # mask, then re-index
+
+Settings (environment variables):
+  AZURE_STORAGE_ACCOUNT_URL   https://<account>.blob.core.windows.net (required)
+  CLEAN_CONTAINER             default "documents"
+  RAW_CONTAINER               default "documents-raw"
+  PII_LABEL_KEY               required (same as the App Service setting)
+  AZURE_LANGUAGE_ENDPOINT     optional; adds names and addresses
+  AZURE_SEARCH_ENDPOINT       needed for --run-indexer
+  INDEXER_NAME                default "document-indexer"
+"""
+import argparse
+import io
+import logging
+import os
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
+
+log = logging.getLogger("sanitize")
+
+TEXT_EXTENSIONS = {".txt", ".md", ".log", ".csv", ".json", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".html", ".htm"}
+WORD_EXTENSIONS = {".docx"}
+MASK_VERSION = "1"          # stored on each masked file; raise it to force every file to be masked again
+
+
+def file_kind(name: str) -> str:
+    ext = os.path.splitext(name)[1].lower()
+    if ext in TEXT_EXTENSIONS:
+        return "text"
+    if ext in WORD_EXTENSIONS:
+        return "word"
+    return "unsupported"
+
+
+# ---------------------------------------------------------------------------
+# Masking file contents
+# ---------------------------------------------------------------------------
+def mask_text_file(data: bytes, mask_many) -> bytes:
+    text = data.decode("utf-8-sig", errors="replace")
+    return mask_many([text])[0].encode("utf-8")
+
+
+def mask_word_file(data: bytes, mask_many) -> bytes:
+    """Mask every paragraph in the body, tables, headers and footers of a .docx file.
+    A changed paragraph keeps the formatting of its first run."""
+    from docx import Document   # python-docx
+
+    document = Document(io.BytesIO(data))
+    paragraphs = []
+
+    def collect(container):
+        paragraphs.extend(container.paragraphs)
+        for table in getattr(container, "tables", []):
+            for row in table.rows:
+                for cell in row.cells:
+                    collect(cell)
+
+    collect(document)
+    for section in document.sections:
+        for part in (section.header, section.footer, section.first_page_header, section.first_page_footer):
+            collect(part)
+
+    texts = [p.text for p in paragraphs]
+    for paragraph, before, after in zip(paragraphs, texts, mask_many(texts)):
+        if after != before and paragraph.runs:
+            paragraph.runs[0].text = after
+            for run in paragraph.runs[1:]:
+                run.text = ""
+    out = io.BytesIO()
+    document.save(out)
+    return out.getvalue()
+
+
+def mask_file(name: str, data: bytes, mask_many) -> bytes | None:
+    kind = file_kind(name)
+    if kind == "text":
+        return mask_text_file(data, mask_many)
+    if kind == "word":
+        return mask_word_file(data, mask_many)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Storage access (a small wrapper, so the logic can be tested without Azure)
+# ---------------------------------------------------------------------------
+@dataclass
+class BlobInfo:
+    name: str
+    etag: str
+    content_type: str | None = None
+    metadata: dict = field(default_factory=dict)
+
+
+class BlobStore:
+    def __init__(self, container_client):
+        self.container = container_client
+
+    def list(self) -> dict[str, BlobInfo]:
+        return {
+            b.name: BlobInfo(b.name, (b.etag or "").strip('"'),
+                             getattr(b.content_settings, "content_type", None), dict(b.metadata or {}))
+            for b in self.container.list_blobs(include=["metadata"])
+        }
+
+    def read(self, name: str) -> bytes:
+        return self.container.get_blob_client(name).download_blob().readall()
+
+    def write(self, name: str, data: bytes, metadata: dict | None = None,
+              content_type: str | None = None, overwrite: bool = True) -> None:
+        from azure.storage.blob import ContentSettings
+        settings = ContentSettings(content_type=content_type) if content_type else None
+        self.container.upload_blob(name, data, overwrite=overwrite, metadata=metadata or {}, content_settings=settings)
+
+    def etag(self, name: str) -> str:
+        return (self.container.get_blob_client(name).get_blob_properties().etag or "").strip('"')
+
+    def delete(self, name: str) -> None:
+        self.container.delete_blob(name, delete_snapshots="include")
+
+    def delete_old_versions(self, name: str) -> int:
+        """Delete every version of `name` except the current one (versioning keeps the unmasked text)."""
+        removed = 0
+        for b in self.container.list_blobs(name_starts_with=name, include=["versions"]):
+            if b.name == name and b.version_id and not getattr(b, "is_current_version", False):
+                self.container.delete_blob(name, version_id=b.version_id)
+                removed += 1
+        return removed
+
+
+# ---------------------------------------------------------------------------
+# One run
+# ---------------------------------------------------------------------------
+@dataclass
+class Report:
+    masked_in_place: list[str] = field(default_factory=list)
+    masked_from_raw: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    unsupported: list[str] = field(default_factory=list)
+    unsupported_removed: list[str] = field(default_factory=list)
+    old_versions_deleted: int = 0
+    failed: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.masked_in_place or self.masked_from_raw or self.removed or self.unsupported_removed)
+
+
+def _masked_metadata(source_etag: str) -> dict:
+    return {"masked": "true", "mask_version": MASK_VERSION, "source_etag": source_etag,
+            "masked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def _is_current(info: BlobInfo | None, raw_etag: str) -> bool:
+    return bool(info) and info.metadata.get("masked") == "true" \
+        and info.metadata.get("mask_version") == MASK_VERSION and info.metadata.get("source_etag") == raw_etag
+
+
+def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
+        delete_removed: bool = True, remove_unsupported: bool = False) -> Report:
+    report = Report()
+    clean_files = clean.list()
+
+    # 1. Unmasked files already in `documents`: keep the original in raw, mask in place
+    raw_files = raw.list()
+    for name, info in sorted(clean_files.items()):
+        if info.metadata.get("masked") == "true":
+            continue
+        try:
+            kind = file_kind(name)
+            if kind == "unsupported":
+                report.unsupported.append(name)
+                if remove_unsupported:
+                    if not dry_run:
+                        if name not in raw_files:
+                            raw.write(name, clean.read(name), content_type=info.content_type, overwrite=False)
+                        clean.delete(name)
+                    report.unsupported_removed.append(name)
+                continue
+            if dry_run:
+                report.masked_in_place.append(name)
+                continue
+            data = clean.read(name)
+            if name in raw_files:
+                log.info("Kept the existing original of %s in the raw container", name)
+                raw_etag = raw_files[name].etag
+            else:
+                raw.write(name, data, content_type=info.content_type, overwrite=False)
+                raw_etag = raw.etag(name)
+            clean.write(name, mask_file(name, data, mask_many), _masked_metadata(raw_etag), info.content_type)
+            report.old_versions_deleted += clean.delete_old_versions(name)
+            report.masked_in_place.append(name)
+        except Exception as e:
+            log.error("Masking %s failed: %s: %s", name, type(e).__name__, e)
+            report.failed.append(name)
+
+    # 2. New or changed originals in raw: write a masked copy to `documents`
+    raw_files = raw.list()
+    clean_files = clean.list()
+    for name, info in sorted(raw_files.items()):
+        if _is_current(clean_files.get(name), info.etag) or name in report.masked_in_place:
+            continue
+        if file_kind(name) == "unsupported":
+            if name not in clean_files and name not in report.unsupported:
+                report.unsupported.append(name)
+            continue
+        try:
+            if not dry_run:
+                masked = mask_file(name, raw.read(name), mask_many)
+                clean.write(name, masked, _masked_metadata(info.etag), info.content_type)
+                report.old_versions_deleted += clean.delete_old_versions(name)
+            report.masked_from_raw.append(name)
+        except Exception as e:
+            log.error("Masking %s failed: %s: %s", name, type(e).__name__, e)
+            report.failed.append(name)
+
+    # 3. Originals deleted from raw: remove their masked copy
+    if delete_removed:
+        for name, info in sorted(clean_files.items()):
+            if info.metadata.get("masked") == "true" and name not in raw_files:
+                if not dry_run:
+                    clean.delete(name)
+                report.removed.append(name)
+    return report
+
+
+def print_report(report: Report, dry_run: bool) -> None:
+    verb = "Would" if dry_run else "Did"
+    lines = [
+        f"{verb} mask in place (original copied to raw): {len(report.masked_in_place)}",
+        f"{verb} mask new or changed files from raw:     {len(report.masked_from_raw)}",
+        f"{verb} remove copies whose original was deleted: {len(report.removed)}",
+        f"Old versions deleted:                          {report.old_versions_deleted}",
+        f"PDF or other files that can't be masked:      {len(report.unsupported)}"
+        + (f" ({len(report.unsupported_removed)} removed from the chatbot's container)" if report.unsupported_removed else ""),
+        f"Failed:                                        {len(report.failed)}",
+    ]
+    print("\n".join(lines))
+    for title, names in (("Can't be masked (convert to text or remove):", report.unsupported),
+                         ("Failed:", report.failed)):
+        if names:
+            print(title)
+            for n in names:
+                print("  -", n)
+
+
+def run_indexer(search_endpoint: str, indexer_name: str, credential) -> None:
+    from azure.core.exceptions import HttpResponseError
+    from azure.search.documents.indexes import SearchIndexerClient
+    client = SearchIndexerClient(endpoint=search_endpoint, credential=credential)
+    try:
+        client.run_indexer(indexer_name)
+        print(f"Started indexer {indexer_name}")
+    except HttpResponseError as e:
+        if "already" in str(e).lower() and "progress" in str(e).lower():
+            print(f"Indexer {indexer_name} is already running; it will pick up the masked files")
+        else:
+            raise
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dry-run", action="store_true", help="report what would change, change nothing")
+    parser.add_argument("--run-indexer", action="store_true", help="start the search indexer when files changed")
+    parser.add_argument("--no-delete", action="store_true", help="keep masked copies whose original was deleted")
+    parser.add_argument("--remove-unsupported", action="store_true",
+                        help="move PDFs and other files that can't be masked out of the chatbot's container")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+    if not os.environ.get("PII_LABEL_KEY"):
+        print("PII_LABEL_KEY is not set. Use the same value as the App Service setting, "
+              "so IDs get the same labels in files and in chat.", file=sys.stderr)
+        return 2
+
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.blob import BlobServiceClient
+    import pii
+
+    credential = DefaultAzureCredential()
+    pii.configure(credential)
+    service = BlobServiceClient(os.environ["AZURE_STORAGE_ACCOUNT_URL"], credential=credential)
+    clean = BlobStore(service.get_container_client(os.environ.get("CLEAN_CONTAINER", "documents")))
+    raw = BlobStore(service.get_container_client(os.environ.get("RAW_CONTAINER", "documents-raw")))
+    print("Azure AI Language (names, addresses):", "on" if pii.language_enabled() else "off (rules only)")
+
+    report = run(raw, clean, pii.mask_many, dry_run=args.dry_run,
+                 delete_removed=not args.no_delete, remove_unsupported=args.remove_unsupported)
+    print_report(report, args.dry_run)
+
+    if args.run_indexer and report.changed and not args.dry_run:
+        run_indexer(os.environ["AZURE_SEARCH_ENDPOINT"], os.environ.get("INDEXER_NAME", "document-indexer"), credential)
+    return 1 if report.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

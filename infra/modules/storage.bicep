@@ -2,6 +2,9 @@ param location string
 param storageAccountName string
 param storageContainerName string
 
+@description('Container for original (unmasked) files. Only admins and the masking job can read it; the chatbot cannot.')
+param rawContainerName string = 'documents-raw'
+
 resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: storageAccountName
   location: location
@@ -46,5 +49,15 @@ resource container 'Microsoft.Storage/storageAccounts/blobServices/containers@20
   }
 }
 
+// Originals with client data. The sanitize workflow writes masked copies to the container above.
+resource rawContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: rawContainerName
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
 output id string = storageAccount.id
 output name string = storageAccount.name
+output rawContainerName string = rawContainer.name

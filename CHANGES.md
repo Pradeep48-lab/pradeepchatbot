@@ -1,0 +1,104 @@
+# Changes in this update: data protection
+
+This update stops client data, Azure IDs and secrets from reaching the AI model, masks the files
+in the storage account itself, removes the unused customer-reply feature, and fixes knowledge-gap
+logging. Push it to the **dev** branch first.
+
+## Summary
+
+| Area | What changed | Why |
+|---|---|---|
+| Knowledge gaps | Any answer that cites none of our files is logged as a gap and labelled as general knowledge | The model sometimes skipped the "not found" marker (Cisco ASA test), so gaps were missed |
+| Draft reply | `/draft-reply` endpoint, its prompt and its setting removed | Not used, and it could put one client's details into an email to another client |
+| Personal data | Emails, phone numbers, names, addresses, card, Aadhaar and PAN numbers are masked before the model | Tickets contain client data; the model and chat history don't need it |
+| Azure IDs | Tenant, subscription, app and object IDs and `*.onmicrosoft.com` domains are masked | The model should not know our tenant or subscriptions |
+| Secrets | Account keys, connection strings, SAS signatures, client secrets, passwords, tokens and private keys are masked | A pasted secret must never reach the model or be saved |
+| Downloads | Text files download masked; PDF, Word and other binary downloads are off | Download was a way round the masking |
+| Chat history | Deleted automatically after 90 days | Less stored data means less risk |
+| Logs | Knowledge-gap log lines no longer contain the question text | Logs should hold IDs, not content |
+| Search access | AI Search can read only the `documents` container, not the whole storage account | Least privilege |
+| Files in storage | Originals move to a restricted `documents-raw` container; `documents` (what the chatbot and index read) holds masked copies, refreshed nightly | Client data no longer sits raw in the chatbot's container or the search index |
+| Tests | 16 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
+
+## Files
+
+### New files
+| File | What it is |
+|---|---|
+| `src/app/pii.py` | The masking module. Rules for secrets, Azure IDs and personal data (always on, free), plus Azure AI Language for names and addresses. Same ID always gets the same label suffix, e.g. `[SUBSCRIPTION_ID-7c1e]`, so the model can tell IDs apart without knowing them. Results are cached. |
+| `infra/modules/language.bicep` | Azure AI Language resource (keys disabled, managed identity only) used to detect names and addresses |
+| `src/scripts/sanitize_documents.py` | Masks the files at rest: copies originals to `documents-raw`, writes masked text and Word files to `documents`, removes copies of deleted originals, deletes old blob versions, lists PDFs, starts the indexer. Safe to run repeatedly; `--dry-run` changes nothing. |
+| `.github/workflows/sanitize.yml` | Runs the script every night at 11:30 PM IST (before the 12:00 AM indexer), or by hand with Dry run / Remove unsupported options |
+| `tests/test_sanitize.py` | 7 tests: first run masks in place and keeps the original; second run changes nothing; new, changed and deleted originals; PDFs reported and optionally removed; dry run; Word files |
+| `tests/test_pii.py` | 9 tests (including: 16-digit ticket numbers and 12-digit IDs are not mistaken for card or Aadhaar numbers): personal data, Azure IDs and secrets are hidden; technical values (IPs, event IDs, KB numbers, error codes, resource names) are kept; streaming masks the same way; Language failures fall back to the rules |
+| `CHANGES.md` | This file |
+
+### Changed files
+| File | Changes |
+|---|---|
+| `src/app/main.py` | Masks the question, pasted text, retrieved sections, whole tickets and data-question answers before the model. Masks the answer while it streams and before it is saved. Logs answers with no cited sources as knowledge gaps. Viewer and text downloads are masked; binary downloads are off (`ALLOW_ORIGINAL_DOWNLOAD`). Knowledge-gap log lines no longer include the question. Prompt tells the model to keep labels like `[SUBSCRIPTION_ID-xxxx]` and never ask for real values. `/draft-reply` removed. |
+| `src/app/assistant.py` | Customer-reply prompt and function removed |
+| `src/app/static/app.js` | The source viewer still highlights the sections used when both the file and the sections are masked |
+| `infra/main.bicep` | New parameters: `enablePiiDetection` (default `true`), `languageName`, `historyRetentionDays` (default `90`). Deploys the Language resource. |
+| `infra/modules/appservice.bicep` | New app setting `AZURE_LANGUAGE_ENDPOINT` |
+| `infra/modules/storage.bicep` | New `documents-raw` container for originals |
+| `infra/modules/roles.bicep` | App gets Cognitive Services User on the Language resource. Search's storage role is now scoped to the `documents` container. The GitHub identity gets Blob Data Contributor on `documents-raw`, Blob Data Owner on `documents` (needed to delete old versions) and Cognitive Services User on Language, for the masking job. The app gets **no** access to `documents-raw`. |
+| `infra/modules/cosmos.bicep` | Chat history container has a 90-day time to live |
+| `.github/workflows/deploy_app.yml` | Runs the tests before deploying; sets `PII_LABEL_KEY` on the App Service from the GitHub secret |
+| `README.md` | New "Personal data (PII) masking" section; draft-reply row removed |
+
+## New settings (App Service, all optional)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PII_MASKING` | `true` | Turns all masking on or off |
+| `PII_MASK_AZURE_IDS` | `true` | Masks tenant, subscription, app and object IDs |
+| `PII_LABEL_KEY` | random at start-up | Set automatically from the GitHub secret `PII_LABEL_KEY` by `deploy_app.yml`. Must be the same for the app and the masking job. |
+| `PII_MASK_IP_ADDRESSES` | `false` | IPs are kept because engineers need them to troubleshoot |
+| `PII_MIN_CONFIDENCE` | `0.8` | How sure Azure AI Language must be before masking a name or address |
+| `PII_FAIL_OPEN` | `true` | If Language is unreachable: `true` = rules only, `false` = hide the text |
+| `PII_MASK_SOURCE_VIEWER` | `true` | Viewer and text downloads show masked text |
+| `ALLOW_ORIGINAL_DOWNLOAD` | `false` | Allows downloading original PDF, Word and other binary files |
+
+## How to deploy
+
+1. **Create a GitHub secret** `PII_LABEL_KEY` (repo → Settings → Secrets and variables → Actions) with a long random value, for example the output of `openssl rand -hex 32`. Never change it afterwards, or labels change.
+2. Copy the files into your repo on the **dev** branch, then commit and push:
+   ```bash
+   git checkout dev
+   git add -A
+   git commit -m "Data protection: mask PII, Azure IDs and secrets in chat and storage; remove draft reply; fix gap logging"
+   git push
+   ```
+3. Run the **infrastructure** workflow (`deploy.yml`). It creates the Language resource, the `documents-raw` container, the roles, the 90-day expiry and the narrower Search role.
+4. Run the **app** workflow (`deploy_app.yml`). Tests run first; it then sets `PII_LABEL_KEY` on the App Service and deploys.
+5. Run **Mask client data in documents** (`sanitize.yml`) by hand with **Dry run** ticked. Check the list of files and PDFs in the log.
+6. Run it again with **Dry run** unticked. Originals are copied to `documents-raw`, `documents` is masked, and the indexer starts.
+7. From now on, **upload new tickets to `documents-raw`**, not `documents`. The nightly run publishes masked copies.
+
+## Things to know
+
+- **Chats older than 90 days are deleted** shortly after step 3. Export anything you need first.
+- **Searching by a client's email, name or a subscription ID no longer works**, because the question is masked before the search.
+- **Answers may take 0.5–1 s longer** the first time a ticket is checked by Azure AI Language; repeats come from the cache.
+- **The old Search role at storage-account level is not removed by Bicep.** After step 3, delete it: Storage account → Access control (IAM) → Role assignments → the Search service's "Storage Blob Data Reader" at *This resource* scope (keep the one on the `documents` container).
+- **Change your upload process:** whoever or whatever uploads tickets must now upload to `documents-raw`. A file uploaded to `documents` by mistake is still caught: the next nightly run moves the original to `documents-raw` and masks it.
+- **New tickets appear in the chatbot after the nightly run** (11:30 PM mask, 12:00 AM index), as before. Run the workflow by hand to publish sooner.
+- **PDFs can't be masked.** They are listed in the run log. Convert them to text or Word, or run with **Remove unsupported** to take them out of the chatbot (originals stay in `documents-raw`).
+- **Soft delete keeps deleted versions for 14 days.** The unmasked versions removed by the job can be restored by an admin during that time, then they are gone.
+- **Restrict `documents-raw`:** check its Access control (IAM) so only the admins who need originals have a Storage Blob Data role there (or above, at account or resource-group level).
+- **Still not masked:** screenshots (the model reads images as they are). Next story: screenshot redaction.
+
+## How to check it works (dev)
+
+| Test | Expected |
+|---|---|
+| Ask a question containing `ravi@contoso.com` and a subscription ID | Answer shows `[EMAIL]` and `[SUBSCRIPTION_ID-xxxx]`; Cosmos DB entry has the same labels |
+| Open a ticket from Sources | Client emails, names and IDs are masked; the sections used are still highlighted |
+| Download a `.txt` ticket | File is masked |
+| Download a PDF | "Downloading original files is turned off…" |
+| Ask "How do I configure a Cisco ASA firewall?" | "Not found" notice; question logged with `not_found: true` |
+| Log stream | No question text in knowledge-gap lines |
+| Open a ticket file in `documents` in the portal | Client emails, names and IDs are labels; the original is in `documents-raw` |
+| Masking workflow log | Counts of masked files, PDFs listed, "Started indexer document-indexer" |
+| GitHub Actions | "Run tests" step shows 16 passed |

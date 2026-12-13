@@ -15,6 +15,17 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      # Automated tests run first; a failing test stops the deployment.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run tests
+        run: |
+          pip install httpx==0.28.1 pytest==8.3.4 python-docx==1.1.2
+          python -m pytest tests -q
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -38,6 +49,20 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # The app and the nightly masking job must use the same key, so an ID gets the same
+      # label (for example [SUBSCRIPTION_ID-7c1e]) in the files and in the chat.
+      - name: Set PII label key
+        env:
+          PII_LABEL_KEY: ${{ secrets.PII_LABEL_KEY }}
+        run: |
+          if [ -z "$PII_LABEL_KEY" ]; then
+            echo "::warning::Secret PII_LABEL_KEY is not set; ID labels will change on every app restart."
+          else
+            az webapp config appsettings set --name "${{ vars.APP_SERVICE_NAME }}" \
+              --resource-group "${{ vars.RESOURCE_GROUP_NAME }}" \
+              --settings PII_LABEL_KEY="$PII_LABEL_KEY" --output none
+          fi
 
       - name: Deploy to Azure App Service
         uses: azure/webapps-deploy@v3

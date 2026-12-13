@@ -709,8 +709,20 @@ function renderHighlighted(full, passages) {
     passages.forEach(p => {
         const content = (p.content || '').trim();
         const probe = content.slice(0, 200);
-        const at = probe ? full.indexOf(probe) : -1;
-        if (at >= 0) ranges.push([at, Math.min(at + content.length, full.length)]);
+        if (!probe) return;
+        let at = full.indexOf(probe), length = content.length;
+        if (at < 0) {
+            // Personal data is masked separately in the file and in the section, so a label such as
+            // [PERSON] may stand for different text on each side: let a label match a label or a short run of text.
+            const pattern = probe.replace(/\[[A-Z]+\]|[^[]+|\[/g, part => /^\[[A-Z]+\]$/.test(part)
+                ? '(?:\\[[A-Z]+\\]|[^\\n]{1,60}?)'
+                : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+            try {
+                const m = new RegExp(pattern).exec(full);
+                if (m) { at = m.index; length = Math.max(content.length - probe.length + m[0].length, m[0].length); }
+            } catch (e) { /* unusual characters: leave this section unhighlighted */ }
+        }
+        if (at >= 0) ranges.push([at, Math.min(at + length, full.length)]);
     });
     ranges.sort((a, b) => a[0] - b[0]);
     const merged = [];                                  // sections overlap, so merge them

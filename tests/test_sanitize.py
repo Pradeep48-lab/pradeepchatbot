@@ -1,0 +1,126 @@
+"""Tests for src/scripts/sanitize_documents.py, with an in-memory stand-in for the storage account."""
+import io
+import itertools
+import os
+import sys
+
+import pytest
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, "..", "src", "app"))
+sys.path.insert(0, os.path.join(HERE, "..", "src", "scripts"))
+import pii                      # noqa: E402
+import sanitize_documents as sd  # noqa: E402
+
+_etags = itertools.count(1)
+
+
+class FakeStore:
+    """Behaves like BlobStore: keeps files in memory, with versions like blob versioning."""
+
+    def __init__(self, files=None):
+        self.files = {}           # name -> dict(data, etag, metadata, content_type)
+        self.old_versions = {}    # name -> list of earlier data
+        for name, data in (files or {}).items():
+            self.write(name, data)
+        self.old_versions.clear()
+
+    def list(self):
+        return {n: sd.BlobInfo(n, f["etag"], f["content_type"], dict(f["metadata"])) for n, f in self.files.items()}
+
+    def read(self, name):
+        return self.files[name]["data"]
+
+    def write(self, name, data, metadata=None, content_type=None, overwrite=True):
+        if name in self.files:
+            if not overwrite:
+                raise FileExistsError(name)
+            self.old_versions.setdefault(name, []).append(self.files[name]["data"])
+        self.files[name] = {"data": data, "etag": f"0x{next(_etags)}", "metadata": metadata or {},
+                            "content_type": content_type}
+
+    def etag(self, name):
+        return self.files[name]["etag"]
+
+    def delete(self, name):
+        del self.files[name]
+
+    def delete_old_versions(self, name):
+        return len(self.old_versions.pop(name, []))
+
+
+TICKET = ("Ticket INC0012345\nRaised by priya.nair@fabrikam.com, +91 98765 43210\n"
+          "Subscription 3f2a1b4c-1111-2222-3333-444455556666, VM vm-web01, error 0xc0000001\n").encode()
+
+
+def mask(texts):
+    return [pii.mask_rules(t) for t in texts]
+
+
+def test_first_run_masks_in_place_and_keeps_original():
+    raw, clean = FakeStore(), FakeStore({"INC0012345.txt": TICKET})
+    report = sd.run(raw, clean, mask)
+    masked = clean.read("INC0012345.txt").decode()
+    assert "priya.nair" not in masked and "98765" not in masked and "3f2a1b4c" not in masked
+    assert "[EMAIL]" in masked and "[SUBSCRIPTION_ID-" in masked and "vm-web01" in masked and "0xc0000001" in masked
+    assert raw.read("INC0012345.txt") == TICKET                    # original kept in raw
+    assert clean.list()["INC0012345.txt"].metadata["masked"] == "true"
+    assert report.masked_in_place == ["INC0012345.txt"] and report.old_versions_deleted == 1
+    assert not clean.old_versions                                   # no unmasked version left behind
+
+
+def test_second_run_changes_nothing():
+    raw, clean = FakeStore(), FakeStore({"a.txt": TICKET})
+    sd.run(raw, clean, mask)
+    report = sd.run(raw, clean, mask)
+    assert not report.changed and not report.masked_from_raw
+
+
+def test_new_and_changed_originals_are_masked_from_raw():
+    raw, clean = FakeStore(), FakeStore({"a.txt": TICKET})
+    sd.run(raw, clean, mask)
+    raw.write("b.txt", b"Contact ravi@contoso.com")
+    raw.write("a.txt", TICKET + b"Update: call 9876543210\n")
+    report = sd.run(raw, clean, mask)
+    assert sorted(report.masked_from_raw) == ["a.txt", "b.txt"]
+    assert clean.read("b.txt") == b"Contact [EMAIL]"
+    assert "9876543210" not in clean.read("a.txt").decode()
+
+
+def test_deleted_original_removes_masked_copy():
+    raw, clean = FakeStore(), FakeStore({"a.txt": TICKET})
+    sd.run(raw, clean, mask)
+    raw.delete("a.txt")
+    report = sd.run(raw, clean, mask)
+    assert report.removed == ["a.txt"] and "a.txt" not in clean.files
+
+
+def test_pdf_is_reported_not_copied_and_optionally_removed():
+    raw, clean = FakeStore({"new.pdf": b"%PDF raw"}), FakeStore({"old.pdf": b"%PDF old"})
+    report = sd.run(raw, clean, mask)
+    assert sorted(report.unsupported) == ["new.pdf", "old.pdf"]
+    assert "new.pdf" not in clean.files and clean.read("old.pdf") == b"%PDF old"
+    report = sd.run(raw, clean, mask, remove_unsupported=True)
+    assert report.unsupported_removed == ["old.pdf"]
+    assert "old.pdf" not in clean.files and raw.read("old.pdf") == b"%PDF old"
+
+
+def test_dry_run_changes_nothing():
+    raw, clean = FakeStore({"b.txt": b"x@y.com"}), FakeStore({"a.txt": TICKET})
+    report = sd.run(raw, clean, mask, dry_run=True)
+    assert report.masked_in_place == ["a.txt"] and report.masked_from_raw == ["b.txt"]
+    assert clean.read("a.txt") == TICKET and "b.txt" not in clean.files and "a.txt" not in raw.files
+
+
+def test_word_file_is_masked():
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    document.add_paragraph("Raised by priya.nair@fabrikam.com")
+    table = document.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "Tenant ID 72f988bf-86f1-41af-91ab-2d7cd011db47"
+    buffer = io.BytesIO()
+    document.save(buffer)
+    out = docx.Document(io.BytesIO(sd.mask_word_file(buffer.getvalue(), mask)))
+    text = "\n".join(p.text for p in out.paragraphs) + "\n" + out.tables[0].cell(0, 0).text
+    assert "priya.nair" not in text and "72f988bf" not in text
+    assert "[EMAIL]" in text and "[TENANT_ID-" in text
