@@ -214,6 +214,14 @@ _credential = None
 
 _token = None
 _token_lock = threading.Lock()
+# Counters the masking job prints in its progress lines (requests sent, and how many were throttled)
+stats = {"language_requests": 0, "throttled": 0}
+_stats_lock = threading.Lock()
+
+
+def _count(key: str) -> None:
+    with _stats_lock:
+        stats[key] += 1
 
 
 def configure(credential) -> None:
@@ -265,6 +273,7 @@ def _detect(pieces: list[str]) -> list[list[dict]]:
         "analysisInput": {"documents": [{"id": str(i), "language": "en", "text": p} for i, p in enumerate(pieces)]},
     }
     for attempt in range(_RETRIES + 1):
+        _count("language_requests")
         response = httpx.post(
             f"{LANGUAGE_ENDPOINT}/language/:analyze-text",
             params={"api-version": LANGUAGE_API_VERSION},
@@ -273,6 +282,8 @@ def _detect(pieces: list[str]) -> list[list[dict]]:
             timeout=30,
         )
         # Too many requests or a temporary server error: wait (as long as the service asks) and retry
+        if response.status_code == 429:
+            _count("throttled")
         if (response.status_code == 429 or response.status_code >= 500) and attempt < _RETRIES:
             try:
                 wait = float(response.headers.get("Retry-After", ""))

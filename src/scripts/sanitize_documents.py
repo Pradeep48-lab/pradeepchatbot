@@ -42,6 +42,7 @@ import mimetypes
 import logging
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -197,19 +198,45 @@ def _is_current(info: BlobInfo | None, raw_etag: str) -> bool:
         and info.metadata.get("mask_version") == MASK_VERSION and info.metadata.get("source_etag") == raw_etag
 
 
+SLOW_FILE_SECONDS = 60
+
+
+def _language_stats() -> str:
+    try:
+        import pii
+        return f"; Language requests {pii.stats['language_requests']}, throttled {pii.stats['throttled']}"
+    except Exception:
+        return ""
+
+
 def _parallel(items, work, workers: int, label: str, report: Report):
-    """Run work(item) for every item on `workers` threads; returns {item: result}, logging progress."""
+    """Run work(item) for every item on `workers` threads; returns {item: result}, logging progress
+    every 100 files with the speed, Language requests and throttling, and naming any slow file."""
     results, done = {}, 0
     if not items:
         return results
+    started = time.monotonic()
+
+    def timed(item):
+        t0 = time.monotonic()
+        result = work(item)
+        seconds = time.monotonic() - t0
+        if seconds > SLOW_FILE_SECONDS:
+            log.info("Slow file: %s took %.0f s", item, seconds)
+        return result
+
     with ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="mask") as pool:
-        futures = {pool.submit(work, item): item for item in items}
+        futures = {pool.submit(timed, item): item for item in items}
         for future in as_completed(futures):
             results[futures[future]] = future.result()
             done += 1
             if done % 100 == 0 or done == len(items):
                 failed = sum(1 for r in results.values() if r[0] == "failed")
-                log.info("... %s: %d of %d done (%d failed so far)", label, done, len(items), failed)
+                minutes = (time.monotonic() - started) / 60
+                rate = done / minutes if minutes > 0 else 0
+                left = (len(items) - done) / rate if rate else 0
+                log.info("... %s: %d of %d done (%d failed so far) - %.0f files/min, about %.0f min left%s",
+                         label, done, len(items), failed, rate, left, _language_stats())
     return results
 
 
@@ -342,6 +369,10 @@ def main(argv=None) -> int:
                         help="move PDFs and other files that can't be masked out of the chatbot's container")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    # The Azure SDK and httpx log every HTTP request at INFO; with thousands of files that floods the
+    # GitHub log (it gets truncated) and slows the run. Keep only their warnings and errors.
+    for noisy in ("azure", "httpx", "httpcore", "urllib3", "msal"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
     if not os.environ.get("PII_LABEL_KEY"):
         print("PII_LABEL_KEY is not set. Use the same value as the App Service setting, "
