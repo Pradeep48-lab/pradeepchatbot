@@ -215,7 +215,7 @@ _credential = None
 _token = None
 _token_lock = threading.Lock()
 # Counters the masking job prints in its progress lines (requests sent, and how many were throttled)
-stats = {"language_requests": 0, "throttled": 0}
+stats = {"language_requests": 0, "throttled": 0, "timeouts": 0}
 _stats_lock = threading.Lock()
 
 
@@ -274,13 +274,21 @@ def _detect(pieces: list[str]) -> list[list[dict]]:
     }
     for attempt in range(_RETRIES + 1):
         _count("language_requests")
-        response = httpx.post(
-            f"{LANGUAGE_ENDPOINT}/language/:analyze-text",
-            params={"api-version": LANGUAGE_API_VERSION},
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            json=body,
-            timeout=30,
-        )
+        try:
+            response = httpx.post(
+                f"{LANGUAGE_ENDPOINT}/language/:analyze-text",
+                params={"api-version": LANGUAGE_API_VERSION},
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json=body,
+                timeout=60,
+            )
+        except (httpx.TimeoutException, httpx.TransportError):
+            # The service was slow to reply or the connection dropped: wait and try again
+            _count("timeouts")
+            if attempt < _RETRIES:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            raise
         # Too many requests or a temporary server error: wait (as long as the service asks) and retry
         if response.status_code == 429:
             _count("throttled")
@@ -301,7 +309,11 @@ def _detect(pieces: list[str]) -> list[list[dict]]:
             if e.get("category") in _LANGUAGE_LABELS and e.get("confidenceScore", 0) >= MIN_CONFIDENCE
         ]
     if results.get("errors"):
-        raise RuntimeError(f"{len(results['errors'])} document(s) failed in PII detection")
+        first = results["errors"][0].get("error") or {}
+        inner = first.get("innererror") or {}
+        reason = inner.get("code") or first.get("code") or "unknown"
+        detail = inner.get("message") or first.get("message") or ""
+        raise RuntimeError(f"{len(results['errors'])} document(s) failed in PII detection: {reason}: {detail[:200]}")
     return found
 
 
@@ -322,10 +334,12 @@ class LanguageCheckFailed(RuntimeError):
     """Raised by mask_many(strict=True) when Azure AI Language could not check every text."""
 
 
-def mask_many(texts: list[str], strict: bool = False) -> list[str]:
+def mask_many(texts: list[str], strict: bool = False, max_chars: int | None = None) -> list[str]:
     """Mask several texts together (fewer API calls). Rules always; Language when configured.
     strict=True raises LanguageCheckFailed instead of falling back to rules only (used by the
-    storage masking job, so a file is retried on the next run instead of being half masked)."""
+    storage masking job, so a file is retried on the next run instead of being half masked).
+    max_chars: longest text sent to Language (default PII_LANGUAGE_MAX_CHARS); longer ones get rules only."""
+    limit = LANGUAGE_MAX_CHARS if max_chars is None else max_chars
     if not PII_MASKING:
         return list(texts)
     results = [mask_rules(t) for t in texts]
@@ -334,7 +348,7 @@ def mask_many(texts: list[str], strict: bool = False) -> list[str]:
 
     todo: dict[str, str] = {}                       # cache key -> rule-masked text still to check
     for i, t in enumerate(results):
-        if not t.strip() or len(t) > LANGUAGE_MAX_CHARS:
+        if not t.strip() or len(t) > limit:
             continue
         k = _key(t)
         with _cache_lock:
@@ -347,10 +361,12 @@ def mask_many(texts: list[str], strict: bool = False) -> list[str]:
         return results
 
     split = {k: _pieces(t) for k, t in todo.items()}
-    flat = [(k, j, p) for k, ps in split.items() for j, p in enumerate(ps)]
+    # Pieces that are only blank lines or spaces are kept as they are: Language rejects empty documents
+    flat = [(k, j, p) for k, ps in split.items() for j, p in enumerate(ps) if p.strip()]
     batches = [flat[i:i + _DOCS_PER_REQUEST] for i in range(0, len(flat), _DOCS_PER_REQUEST)]
     masked = {k: list(ps) for k, ps in split.items()}
     failed = set()
+    last_error = ""
     if len(batches) == 1:      # the usual case (one short ticket): call directly, on this thread
         futures = [(batches[0], None)]
     else:
@@ -361,11 +377,12 @@ def mask_many(texts: list[str], strict: bool = False) -> list[str]:
             for (k, j, p), entities in zip(batch, found):
                 masked[k][j] = _apply(p, entities)
         except Exception as e:
-            log.warning("PII detection failed, using rules only: %s: %s", type(e).__name__, e)
+            last_error = f"{type(e).__name__}: {e}"
+            log.warning("PII detection failed, using rules only: %s", last_error)
             failed.update(k for k, _, _ in batch)
 
     if failed and strict:
-        raise LanguageCheckFailed(f"Azure AI Language could not check {len(failed)} text(s)")
+        raise LanguageCheckFailed(f"Azure AI Language could not check {len(failed)} text(s): {last_error}")
     done = {}
     for k in todo:
         if k in failed:
@@ -378,7 +395,7 @@ def mask_many(texts: list[str], strict: bool = False) -> list[str]:
             while len(_cache) > _CACHE_SIZE:
                 _cache.popitem(last=False)
     for i, t in enumerate(results):
-        k = _key(t) if t.strip() and len(t) <= LANGUAGE_MAX_CHARS else None
+        k = _key(t) if t.strip() and len(t) <= limit else None
         if k in done:
             results[i] = done[k]
     return results

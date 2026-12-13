@@ -133,3 +133,56 @@ def test_decode_text_handles_windows_encodings():
         assert pii.decode_text(data) == text
     assert pii.decode_text("Café".encode("cp1252")) == "Café"
     assert "[EMAIL]" in pii.mask_rules(pii.decode_text(text.encode("utf-16")))
+
+
+def test_blank_pieces_are_not_sent_to_language():
+    sent = []
+
+    def fake_detect(pieces):
+        assert all(p.strip() for p in pieces), "a blank piece was sent"
+        sent.extend(pieces)
+        return [[] for _ in pieces]
+
+    text = "A" * 4990 + "\n" + (" " * 80 + "\n") * 70 + "B" * 100   # a middle piece of only spaces
+    with mock.patch.object(pii, "LANGUAGE_ENDPOINT", "https://example"), \
+         mock.patch.object(pii, "_credential", object()), \
+         mock.patch.object(pii, "_detect", side_effect=fake_detect):
+        pii._cache.clear()
+        assert pii.mask_many([text], strict=True) == [text]
+    assert len(sent) == 2
+
+
+def test_strict_failure_message_says_why():
+    with mock.patch.object(pii, "LANGUAGE_ENDPOINT", "https://example"), \
+         mock.patch.object(pii, "_credential", object()), \
+         mock.patch.object(pii, "_detect", side_effect=RuntimeError("1 document(s) failed in PII detection: InvalidDocument: too long")):
+        pii._cache.clear()
+        try:
+            pii.mask_many(["Ravi Sharma"], strict=True)
+        except pii.LanguageCheckFailed as e:
+            assert "InvalidDocument" in str(e)
+        else:
+            raise AssertionError("expected LanguageCheckFailed")
+
+
+
+def test_timeouts_are_retried():
+    import httpx
+    from types import SimpleNamespace
+    replies = [httpx.ReadTimeout("slow"), httpx.ReadTimeout("slow"),
+               SimpleNamespace(status_code=200, headers={}, raise_for_status=lambda: None,
+                               json=lambda: {"results": {"documents": [{"id": "0", "entities": []}], "errors": []}})]
+
+    def fake_post(*args, **kwargs):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    with mock.patch.object(pii, "LANGUAGE_ENDPOINT", "https://example"), \
+         mock.patch.object(pii, "_bearer", return_value="t"), \
+         mock.patch.object(pii.time, "sleep"), \
+         mock.patch.object(pii.httpx, "post", side_effect=fake_post):
+        before = pii.stats["timeouts"]
+        assert pii._detect(["Ravi"]) == [[]]
+        assert pii.stats["timeouts"] - before == 2

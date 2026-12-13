@@ -70,10 +70,15 @@ def file_kind(name: str) -> str:
 # ---------------------------------------------------------------------------
 # Masking file contents
 # ---------------------------------------------------------------------------
-def mask_text_file(data: bytes, mask_many) -> bytes:
-    """Read the file in whatever encoding it uses, mask it, and save it as UTF-8."""
+def mask_text_file(data: bytes, mask_many) -> tuple[bytes, str]:
+    """Read the file in whatever encoding it uses, mask it, and save it as UTF-8.
+    Also returns whether Azure AI Language checked it for names ("full") or the file was too long and
+    got the rules only ("rules-only", picked up later by --upgrade-rules-only)."""
     import pii
-    return mask_many([pii.decode_text(data)])[0].encode("utf-8")
+    text = pii.decode_text(data)
+    check = "full" if pii.language_enabled() and len(text) <= getattr(mask_many, "max_chars", pii.LANGUAGE_MAX_CHARS) \
+        else ("rules-only" if pii.language_enabled() else "full")
+    return mask_many([text])[0].encode("utf-8"), check
 
 
 def content_type_for(name: str, original: str | None) -> str | None:
@@ -83,7 +88,7 @@ def content_type_for(name: str, original: str | None) -> str | None:
     return original
 
 
-def mask_word_file(data: bytes, mask_many) -> bytes:
+def mask_word_file(data: bytes, mask_many) -> tuple[bytes, str]:
     """Mask every paragraph in the body, tables, headers and footers of a .docx file.
     A changed paragraph keeps the formatting of its first run."""
     from docx import Document   # python-docx
@@ -111,10 +116,10 @@ def mask_word_file(data: bytes, mask_many) -> bytes:
                 run.text = ""
     out = io.BytesIO()
     document.save(out)
-    return out.getvalue()
+    return out.getvalue(), "full"      # paragraphs are short, so Language always checks them
 
 
-def mask_file(name: str, data: bytes, mask_many) -> bytes | None:
+def mask_file(name: str, data: bytes, mask_many) -> tuple[bytes, str] | None:
     kind = file_kind(name)
     if kind == "text":
         return mask_text_file(data, mask_many)
@@ -181,15 +186,18 @@ class Report:
     unsupported: list[str] = field(default_factory=list)
     unsupported_removed: list[str] = field(default_factory=list)
     old_versions_deleted: int = 0
+    names_upgraded: list[str] = field(default_factory=list)
+    rules_only_left: int = 0
     failed: list[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
-        return bool(self.masked_in_place or self.masked_from_raw or self.removed or self.unsupported_removed)
+        return bool(self.masked_in_place or self.masked_from_raw or self.removed or self.unsupported_removed
+                    or self.names_upgraded)
 
 
-def _masked_metadata(source_etag: str) -> dict:
-    return {"masked": "true", "mask_version": MASK_VERSION, "source_etag": source_etag,
+def _masked_metadata(source_etag: str, name_check: str = "full") -> dict:
+    return {"masked": "true", "mask_version": MASK_VERSION, "source_etag": source_etag, "name_check": name_check,
             "masked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
@@ -204,7 +212,8 @@ SLOW_FILE_SECONDS = 60
 def _language_stats() -> str:
     try:
         import pii
-        return f"; Language requests {pii.stats['language_requests']}, throttled {pii.stats['throttled']}"
+        return (f"; Language requests {pii.stats['language_requests']}, throttled {pii.stats['throttled']}, "
+                f"timeouts {pii.stats['timeouts']}")
     except Exception:
         return ""
 
@@ -241,7 +250,8 @@ def _parallel(items, work, workers: int, label: str, report: Report):
 
 
 def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
-        delete_removed: bool = True, remove_unsupported: bool = False, workers: int = 6) -> Report:
+        delete_removed: bool = True, remove_unsupported: bool = False, workers: int = 6,
+        upgrade_limit: int = 0, mask_many_full=None) -> Report:
     """One masking run. Files are processed `workers` at a time; each file is independent, and a file
     whose masking fails is left exactly as it was and retried on the next run."""
     report = Report()
@@ -267,14 +277,14 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
             if dry_run:
                 return ("masked", 0)
             data = clean.read(name)
-            masked = mask_file(name, data, mask_many)     # first, so a failure leaves everything as it was
+            masked, check = mask_file(name, data, mask_many)     # first, so a failure leaves everything as it was
             if name in raw_files:
                 log.info("Kept the existing original of %s in the raw container", name)
                 raw_etag = raw_files[name].etag
             else:
                 raw.write(name, data, content_type=info.content_type, overwrite=False)
                 raw_etag = raw.etag(name)
-            clean.write(name, masked, _masked_metadata(raw_etag), content_type_for(name, info.content_type))
+            clean.write(name, masked, _masked_metadata(raw_etag, check), content_type_for(name, info.content_type))
             return ("masked", clean.delete_old_versions(name))
         except Exception as e:
             log.error("Masking %s failed: %s: %s", name, type(e).__name__, e)
@@ -303,8 +313,8 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
         try:
             if dry_run:
                 return ("masked", 0)
-            masked = mask_file(name, raw.read(name), mask_many)
-            clean.write(name, masked, _masked_metadata(info.etag), content_type_for(name, info.content_type))
+            masked, check = mask_file(name, raw.read(name), mask_many)
+            clean.write(name, masked, _masked_metadata(info.etag, check), content_type_for(name, info.content_type))
             return ("masked", clean.delete_old_versions(name))
         except Exception as e:
             log.error("Masking %s failed: %s: %s", name, type(e).__name__, e)
@@ -313,6 +323,29 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
     for name, (outcome, versions) in sorted(_parallel(from_raw, mask_from_raw, workers, "from raw", report).items()):
         (report.masked_from_raw if outcome == "masked" else report.failed).append(name)
         report.old_versions_deleted += versions
+
+    # 2b. Long tickets that got the rules only: run the full name check on up to `upgrade_limit` of them
+    clean_files = clean.list()
+    pending = sorted(n for n, i in clean_files.items()
+                     if i.metadata.get("name_check") == "rules-only" and n in raw_files and n not in report.failed)
+    chosen = pending[:upgrade_limit] if upgrade_limit and mask_many_full else []
+
+    def upgrade(name):
+        info = raw_files[name]
+        try:
+            if dry_run:
+                return ("masked", 0)
+            masked, _ = mask_file(name, raw.read(name), mask_many_full)
+            clean.write(name, masked, _masked_metadata(info.etag, "full"), content_type_for(name, info.content_type))
+            return ("masked", clean.delete_old_versions(name))
+        except Exception as e:
+            log.error("Name check for %s failed: %s: %s", name, type(e).__name__, e)
+            return ("failed", 0)
+
+    for name, (outcome, versions) in sorted(_parallel(chosen, upgrade, workers, "name check", report).items()):
+        (report.names_upgraded if outcome == "masked" else report.failed).append(name)
+        report.old_versions_deleted += versions
+    report.rules_only_left = len(pending) - len(report.names_upgraded)
 
     # 3. Originals deleted from raw: remove their masked copy
     if delete_removed:
@@ -331,6 +364,8 @@ def print_report(report: Report, dry_run: bool) -> None:
         f"{verb} mask new or changed files from raw:     {len(report.masked_from_raw)}",
         f"{verb} remove copies whose original was deleted: {len(report.removed)}",
         f"Old versions deleted:                          {report.old_versions_deleted}",
+        f"{verb} run the full name check on long tickets: {len(report.names_upgraded)}"
+        f" ({report.rules_only_left} long tickets still have rules-only masking)",
         f"PDF or other files that can't be masked:      {len(report.unsupported)}"
         + (f" ({len(report.unsupported_removed)} removed from the chatbot's container)" if report.unsupported_removed else ""),
         f"Failed:                                        {len(report.failed)}",
@@ -365,6 +400,8 @@ def main(argv=None) -> int:
     parser.add_argument("--no-delete", action="store_true", help="keep masked copies whose original was deleted")
     parser.add_argument("--workers", type=int, default=6,
                         help="files processed at the same time (default 6; lower it if Language keeps throttling)")
+    parser.add_argument("--upgrade-rules-only", type=int, default=0, metavar="N",
+                        help="run the full Azure AI Language name check on up to N long tickets that got the rules only")
     parser.add_argument("--remove-unsupported", action="store_true",
                         help="move PDFs and other files that can't be masked out of the chatbot's container")
     args = parser.parse_args(argv)
@@ -391,9 +428,18 @@ def main(argv=None) -> int:
     print("Azure AI Language (names, addresses):", "on" if pii.language_enabled() else "off (rules only)")
 
     # strict: if Azure AI Language can't check a file, leave the file untouched and retry it next run
-    report = run(raw, clean, lambda texts: pii.mask_many(texts, strict=True), dry_run=args.dry_run,
+    def mask_strict(texts):
+        return pii.mask_many(texts, strict=True)
+    mask_strict.max_chars = pii.LANGUAGE_MAX_CHARS
+
+    def mask_full(texts):           # no length limit: used to catch up on long tickets
+        return pii.mask_many(texts, strict=True, max_chars=10**12)
+    mask_full.max_chars = 10**12
+
+    report = run(raw, clean, mask_strict, dry_run=args.dry_run,
                  delete_removed=not args.no_delete, remove_unsupported=args.remove_unsupported,
-                 workers=args.workers)
+                 workers=args.workers, upgrade_limit=args.upgrade_rules_only,
+                 mask_many_full=mask_full if pii.language_enabled() else None)
     print_report(report, args.dry_run)
 
     if args.run_indexer and report.changed and not args.dry_run:

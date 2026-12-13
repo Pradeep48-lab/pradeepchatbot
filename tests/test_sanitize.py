@@ -120,7 +120,7 @@ def test_word_file_is_masked():
     table.cell(0, 0).text = "Tenant ID 72f988bf-86f1-41af-91ab-2d7cd011db47"
     buffer = io.BytesIO()
     document.save(buffer)
-    out = docx.Document(io.BytesIO(sd.mask_word_file(buffer.getvalue(), mask)))
+    out = docx.Document(io.BytesIO(sd.mask_word_file(buffer.getvalue(), mask)[0]))
     text = "\n".join(p.text for p in out.paragraphs) + "\n" + out.tables[0].cell(0, 0).text
     assert "priya.nair" not in text and "72f988bf" not in text
     assert "[EMAIL]" in text and "[TENANT_ID-" in text
@@ -184,3 +184,43 @@ def test_files_masked_by_older_version_are_redone_from_original():
     report = sd.run(raw, clean, mask)
     assert report.masked_from_raw == ["a.txt"]
     assert clean.read("a.txt") == b"Contact [EMAIL]"
+
+
+
+def test_long_ticket_gets_rules_first_then_full_name_check():
+    from unittest import mock
+    long_ticket = ("Raised by Priya Nair, priya.nair@fabrikam.com\n" + "log line\n" * 20).encode()
+    short_ticket = b"Raised by Ravi Sharma"
+    calls = []
+
+    def language(texts, limit):
+        out = []
+        for t in texts:
+            masked = pii.mask_rules(t)
+            if len(t) <= limit:                      # what Azure AI Language would add: names
+                calls.append(len(t))
+                masked = masked.replace("Priya Nair", "[PERSON]").replace("Ravi Sharma", "[PERSON]")
+            out.append(masked)
+        return out
+
+    def strict(texts):
+        return language(texts, 50)
+    strict.max_chars = 50
+
+    def full(texts):
+        return language(texts, 10**12)
+    full.max_chars = 10**12
+
+    raw, clean = FakeStore({"long.txt": long_ticket, "short.txt": short_ticket}), FakeStore()
+    with mock.patch.object(pii, "language_enabled", return_value=True):
+        report = sd.run(raw, clean, strict, mask_many_full=full, upgrade_limit=0)
+        assert clean.list()["long.txt"].metadata["name_check"] == "rules-only"
+        assert clean.list()["short.txt"].metadata["name_check"] == "full"
+        assert b"Priya Nair" in clean.read("long.txt") and b"[EMAIL]" in clean.read("long.txt")  # rules only so far
+        assert report.rules_only_left == 1
+
+        report = sd.run(raw, clean, strict, mask_many_full=full, upgrade_limit=100)    # the nightly catch-up
+        assert report.names_upgraded == ["long.txt"] and report.rules_only_left == 0
+        assert b"Priya Nair" not in clean.read("long.txt") and b"[PERSON]" in clean.read("long.txt")
+        assert clean.list()["long.txt"].metadata["name_check"] == "full"
+        assert not sd.run(raw, clean, strict, mask_many_full=full, upgrade_limit=100).changed

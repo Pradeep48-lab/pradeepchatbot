@@ -18,7 +18,7 @@ logging. Push it to the **dev** branch first.
 | Logs | Knowledge-gap log lines no longer contain the question text | Logs should hold IDs, not content |
 | Search access | AI Search can read only the `documents` container, not the whole storage account | Least privilege |
 | Files in storage | Originals move to a restricted `documents-raw` container; `documents` (what the chatbot and index read) holds masked copies, refreshed nightly | Client data no longer sits raw in the chatbot's container or the search index |
-| Tests | 23 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
+| Tests | 27 automated tests; the app pipeline runs them before every deployment | A failing test now stops a bad deployment |
 
 ## Fix: UTF-16 tickets (mask version 2)
 
@@ -27,7 +27,8 @@ Some tickets are saved in **UTF-16** (Windows "Unicode" text). They were read as
 - New `decode_text()` in `pii.py` reads UTF-8, UTF-16 (with or without a BOM) and older Windows text. Used by the viewer, full-ticket reading, the data questions (`inventory.py`) and the masking job.
 - Masked text files are now always saved as **UTF-8** (`text/plain; charset=utf-8`).
 - `MASK_VERSION` is now `"2"`: the next masking run **re-masks every file from its original** in `documents-raw`, which repairs the files version 1 got wrong.
-- The masking job now runs the Azure AI Language name check on large tickets too (`PII_LANGUAGE_MAX_CHARS` in `sanitize.yml`).
+- **Long tickets** (over 100,000 characters) get rules-only masking first (emails, phones, IDs, secrets), so a bulk run finishes quickly. They are marked `name_check=rules-only`, and every run then gives up to 100 of them the full Azure AI Language name check (`--upgrade-rules-only`, the **Long tickets** input on manual runs), so the backlog clears over a few nights.
+- Language requests that time out are retried (60 s per reply), and progress lines show requests, throttling and timeouts.
 
 
 
@@ -111,4 +112,4 @@ Some tickets are saved in **UTF-16** (Windows "Unicode" text). They were read as
 | Log stream | No question text in knowledge-gap lines |
 | Open a ticket file in `documents` in the portal | Client emails, names and IDs are labels; the original is in `documents-raw` |
 | Masking workflow log | Counts of masked files, PDFs listed, "Started indexer document-indexer" |
-| GitHub Actions | "Run tests" step shows 23 passed |
+| GitHub Actions | "Run tests" step shows 27 passed |

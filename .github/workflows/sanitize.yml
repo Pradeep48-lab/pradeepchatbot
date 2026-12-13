@@ -13,6 +13,10 @@ on:
         description: 'Dry run: report only, change nothing'
         type: boolean
         default: true
+      upgrade_long:
+        description: 'Long tickets to give the full name check in this run'
+        type: string
+        default: '100'
       remove_unsupported:
         description: 'Move PDFs and other files that cannot be masked out of the chatbot container'
         type: boolean
@@ -57,11 +61,14 @@ jobs:
           PII_LABEL_KEY: ${{ secrets.PII_LABEL_KEY }}
           AZURE_SEARCH_ENDPOINT: "https://${{ vars.SEARCH_SERVICE_NAME }}.search.windows.net"
           INDEXER_NAME: document-indexer
-          PII_LANGUAGE_MAX_CHARS: "3000000"   # check names in large tickets too (the app keeps its own, lower limit)
+          # Tickets longer than this get rules-only masking at first (fast), marked "rules-only";
+          # each run then gives UPGRADE_PER_RUN of them the full name check, so the backlog clears over a few nights.
+          PII_LANGUAGE_MAX_CHARS: "100000"
+          UPGRADE_PER_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade_long || '100' }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           REMOVE_UNSUPPORTED: ${{ github.event_name == 'workflow_dispatch' && inputs.remove_unsupported }}
         run: |
-          ARGS="--run-indexer"
-          if [ "$DRY_RUN" = "true" ]; then ARGS="--dry-run"; fi
+          ARGS="--run-indexer --upgrade-rules-only $UPGRADE_PER_RUN"
+          if [ "$DRY_RUN" = "true" ]; then ARGS="--dry-run --upgrade-rules-only $UPGRADE_PER_RUN"; fi
           if [ "$REMOVE_UNSUPPORTED" = "true" ]; then ARGS="$ARGS --remove-unsupported"; fi
           python src/scripts/sanitize_documents.py $ARGS
