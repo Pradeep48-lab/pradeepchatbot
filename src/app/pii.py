@@ -58,6 +58,33 @@ if MASK_IP_ADDRESSES:
     _LANGUAGE_LABELS["IPAddress"] = "[IP]"
 
 # ---------------------------------------------------------------------------
+# Reading text files
+# ---------------------------------------------------------------------------
+def decode_text(data: bytes) -> str:
+    """Read a text file whatever its encoding. Tickets exported from Windows tools are often UTF-16
+    (two bytes per letter); read as UTF-8 they show a blank between every letter, and the masking
+    rules can't see an email or ID in them. Handles UTF-8 (with or without BOM), UTF-16 (with or
+    without BOM) and older Windows text (cp1252)."""
+    if not data:
+        return ""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", errors="replace")
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le", errors="replace")
+    if data.startswith(b"\xfe\xff"):
+        return data[2:].decode("utf-16-be", errors="replace")
+    sample = data[:4000]
+    if len(sample) >= 4 and sample.count(0) > len(sample) // 5:      # UTF-16 without a BOM
+        even_zeros = sample[0::2].count(0)
+        odd_zeros = sample[1::2].count(0)
+        return data.decode("utf-16-be" if even_zeros > odd_zeros else "utf-16-le", errors="replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+# ---------------------------------------------------------------------------
 # Layer 1: rules
 # ---------------------------------------------------------------------------
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")

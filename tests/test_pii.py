@@ -120,3 +120,16 @@ def test_sign_in_token_is_reused():
         assert pii._bearer() == "t"
     assert Credential.calls == 1
     pii.configure(None)
+
+
+def test_decode_text_handles_windows_encodings():
+    text = "Contact ravi@contoso.com, VM Fin-Dev-Wendy, error C0000034"
+    for data in [text.encode("utf-16"),                      # UTF-16 with BOM (Windows "Unicode")
+                 text.encode("utf-16-le"),                   # UTF-16 without BOM
+                 text.encode("utf-16-be"),
+                 b"\xef\xbb\xbf" + text.encode("utf-8"),     # UTF-8 with BOM
+                 text.encode("utf-8"),
+                 text.encode("cp1252")]:
+        assert pii.decode_text(data) == text
+    assert pii.decode_text("Café".encode("cp1252")) == "Café"
+    assert "[EMAIL]" in pii.mask_rules(pii.decode_text(text.encode("utf-16")))

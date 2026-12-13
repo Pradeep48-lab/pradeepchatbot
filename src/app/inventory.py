@@ -5,6 +5,7 @@ so they are answered from the real file list in the storage account and the sear
 Examples: "what are the recent tickets uploaded?", "how many VPN tickets in the last month?",
 "is everything indexed?"
 """
+from pii import decode_text
 import json
 import logging
 import os
@@ -213,7 +214,7 @@ def read_heads(source_container, rows: list[dict]) -> None:
             return _text_cache[key]
         try:
             data = source_container.get_blob_client(r["name"]).download_blob(offset=0, length=READ_BYTES).readall()
-            text = data.decode("utf-8", errors="replace")
+            text = decode_text(data)
         except Exception as e:
             log.warning("Reading %s failed: %s: %s", r["name"], type(e).__name__, e)
             return None

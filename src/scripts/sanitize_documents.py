@@ -38,6 +38,7 @@ Settings (environment variables):
 """
 import argparse
 import io
+import mimetypes
 import logging
 import os
 import sys
@@ -51,7 +52,9 @@ log = logging.getLogger("sanitize")
 
 TEXT_EXTENSIONS = {".txt", ".md", ".log", ".csv", ".json", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".html", ".htm"}
 WORD_EXTENSIONS = {".docx"}
-MASK_VERSION = "1"          # stored on each masked file; raise it to force every file to be masked again
+# Stored on each masked file; raising it makes the next run mask every file again from its original.
+# 2: UTF-16 tickets are now read correctly and saved as UTF-8 (version 1 couldn't mask them).
+MASK_VERSION = "2"
 
 
 def file_kind(name: str) -> str:
@@ -67,8 +70,16 @@ def file_kind(name: str) -> str:
 # Masking file contents
 # ---------------------------------------------------------------------------
 def mask_text_file(data: bytes, mask_many) -> bytes:
-    text = data.decode("utf-8-sig", errors="replace")
-    return mask_many([text])[0].encode("utf-8")
+    """Read the file in whatever encoding it uses, mask it, and save it as UTF-8."""
+    import pii
+    return mask_many([pii.decode_text(data)])[0].encode("utf-8")
+
+
+def content_type_for(name: str, original: str | None) -> str | None:
+    """Masked text files are always saved as UTF-8, so say so (an original may have said UTF-16)."""
+    if file_kind(name) == "text":
+        return (mimetypes.guess_type(name)[0] or "text/plain") + "; charset=utf-8"
+    return original
 
 
 def mask_word_file(data: bytes, mask_many) -> bytes:
@@ -236,7 +247,7 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
             else:
                 raw.write(name, data, content_type=info.content_type, overwrite=False)
                 raw_etag = raw.etag(name)
-            clean.write(name, masked, _masked_metadata(raw_etag), info.content_type)
+            clean.write(name, masked, _masked_metadata(raw_etag), content_type_for(name, info.content_type))
             return ("masked", clean.delete_old_versions(name))
         except Exception as e:
             log.error("Masking %s failed: %s: %s", name, type(e).__name__, e)
@@ -266,7 +277,7 @@ def run(raw: BlobStore, clean: BlobStore, mask_many, dry_run: bool = False,
             if dry_run:
                 return ("masked", 0)
             masked = mask_file(name, raw.read(name), mask_many)
-            clean.write(name, masked, _masked_metadata(info.etag), info.content_type)
+            clean.write(name, masked, _masked_metadata(info.etag), content_type_for(name, info.content_type))
             return ("masked", clean.delete_old_versions(name))
         except Exception as e:
             log.error("Masking %s failed: %s: %s", name, type(e).__name__, e)

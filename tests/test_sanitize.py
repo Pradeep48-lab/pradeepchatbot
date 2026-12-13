@@ -161,3 +161,26 @@ def test_many_files_in_parallel():
     assert all(b"@contoso.com" not in clean.read(n) for n in files)
     assert all(raw.read(n) == files[n] for n in files)
     assert not sd.run(raw, clean, mask, workers=8).changed
+
+
+def test_utf16_ticket_is_masked_and_saved_as_utf8():
+    original = "Raised by priya.nair@fabrikam.com\r\nVM Fin-Dev-Wendy failing with C0000034\r\n".encode("utf-16")
+    raw, clean = FakeStore(), FakeStore({"2311280040009981.txt": original})
+    report = sd.run(raw, clean, mask)
+    out = clean.read("2311280040009981.txt")
+    assert report.masked_in_place == ["2311280040009981.txt"]
+    assert b"\x00" not in out and out.decode("utf-8").startswith("Raised by [EMAIL]")
+    assert "Fin-Dev-Wendy" in out.decode("utf-8")
+    assert clean.files["2311280040009981.txt"]["content_type"] == "text/plain; charset=utf-8"
+    assert raw.read("2311280040009981.txt") == original              # original kept as it was
+
+
+def test_files_masked_by_older_version_are_redone_from_original():
+    original = "Contact ravi@contoso.com".encode("utf-16")
+    raw, clean = FakeStore({"a.txt": original}), FakeStore()
+    sd.run(raw, clean, mask)
+    clean.files["a.txt"]["metadata"]["mask_version"] = "1"          # as left by the first version
+    clean.files["a.txt"]["data"] = b"\xef\xbf\xbd\xef\xbf\xbdC\x00o\x00"   # what version 1 wrote for UTF-16
+    report = sd.run(raw, clean, mask)
+    assert report.masked_from_raw == ["a.txt"]
+    assert clean.read("a.txt") == b"Contact [EMAIL]"

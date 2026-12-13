@@ -57,6 +57,7 @@ jobs:
           PII_LABEL_KEY: ${{ secrets.PII_LABEL_KEY }}
           AZURE_SEARCH_ENDPOINT: "https://${{ vars.SEARCH_SERVICE_NAME }}.search.windows.net"
           INDEXER_NAME: document-indexer
+          PII_LANGUAGE_MAX_CHARS: "3000000"   # check names in large tickets too (the app keeps its own, lower limit)
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           REMOVE_UNSUPPORTED: ${{ github.event_name == 'workflow_dispatch' && inputs.remove_unsupported }}
         run: |

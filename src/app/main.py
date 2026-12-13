@@ -40,7 +40,7 @@ from assistant import (
     suggest_followups,
     validate_attachments,
 )
-from pii import StreamMasker, mask_many, mask_rules, mask_text
+from pii import StreamMasker, decode_text, mask_many, mask_rules, mask_text
 import pii
 from security import (
     CONTENT_SAFETY_ENDPOINT,
@@ -318,7 +318,7 @@ def load_full_tickets(docs: list[dict]) -> None:
         seen.add(name)
         try:
             data = source_container.get_blob_client(name).download_blob(offset=0, length=FULL_TICKET_CHARS * 2 + 1).readall()
-            text = data.decode("utf-8", errors="replace")
+            text = decode_text(data)
         except Exception as e:
             log.warning("Reading full ticket %s failed: %s: %s", name, type(e).__name__, e)
             continue
@@ -1203,7 +1203,7 @@ async def get_source_file(session_id: str, turn_id: str, n: int, request: Reques
     file_name = os.path.basename(blob_name) or "document"
     is_text = os.path.splitext(file_name)[1].lower() in TEXT_SOURCE_EXTENSIONS
     if is_text:
-        text = data.decode("utf-8", errors="replace")
+        text = decode_text(data)
         if PII_MASK_SOURCE_VIEWER:
             text = await asyncio.to_thread(mask_text, text)
         if not download:
