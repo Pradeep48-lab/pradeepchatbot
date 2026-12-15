@@ -11,7 +11,7 @@ param entraTenantId string
 param githubActionPrincipalId string
 
 @description('Deploy Azure AI Content Safety and turn on Prompt Shields in the app.')
-param enablePromptShields bool = true
+param enablePromptShields bool = false
 
 @description('Name (and subdomain) of the Content Safety resource. Must be globally unique.')
 param contentSafetyName string = '${openAiName}-safety'

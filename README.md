@@ -149,7 +149,7 @@ Tickets and runbooks are stored **as they are** (unmasked) in the **`documents`*
 | Cosmos DB | `disableLocalAuth: true`, `disableKeyBasedMetadataWriteAccess: true`, TLS 1.2 |
 | Storage | `allowSharedKeyAccess: false` (no account keys or SAS), Entra auth by default in the portal, 14-day blob and container soft delete, blob versioning |
 | App Service | FTP and SCM basic-auth publishing disabled, TLS 1.2 minimum, HTTP/2, remote debugging off |
-| Content Safety (new) | `<OPENAI_ACCOUNT_NAME>-safety`, S0, keys disabled; the app calls it with its managed identity (**Cognitive Services User**). Set `enablePromptShields=false` to skip it. |
+| Content Safety (new) | `<OPENAI_ACCOUNT_NAME>-safety`, S0, keys disabled; the app calls it with its managed identity (**Cognitive Services User**). **Off by default** (`enablePromptShields=false`); set it to `true` to deploy it and turn Prompt Shields on. |
 
 ### After deploying this version (one-time)
 

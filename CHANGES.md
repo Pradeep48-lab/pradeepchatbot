@@ -1,3 +1,15 @@
+# Latest change: Prompt Shields turned off by default
+
+Only signed-in employees use the chatbot, and the AI has no tools that take actions, so Prompt Shields (Azure AI Content Safety) is now **off by default** to save its cost (about $70–245 a month for 20 engineers).
+
+- `infra/main.bicep`: `enablePromptShields` now defaults to `false`. Bicep no longer deploys the Content Safety resource, its role assignment or the `AZURE_CONTENT_SAFETY_ENDPOINT` setting (it is set to empty, and the app skips the check when it is empty).
+- No app code changed. Masking (`src/app/pii.py`) is unchanged and still runs at every step.
+- Still in place: Azure OpenAI's default content filter (including its jailbreak check on prompts; a rejected prompt shows "Request blocked"), the system prompt's rule to treat sources as untrusted, and masking.
+- To turn it back on (for example if external users or AI tools are added): deploy with `enablePromptShields=true`.
+- After deploying, delete the existing Content Safety resource (`<OPENAI_ACCOUNT_NAME>-safety`) by hand; Bicep does not delete it.
+
+---
+
 # Latest change: name masking (Azure AI Language) removed
 
 Azure AI Language was removed to save its cost (about $100–500 a month for 20 engineers). Masking now uses the built-in rules only, which still hide emails, phone numbers, Azure IDs (tenant, subscription, app, object, tenant domains), secrets, card, Aadhaar and PAN numbers before the AI, Prompt Shields and the chat history see them. **People's names and street addresses are no longer masked**; this is planned as a separate feature.
