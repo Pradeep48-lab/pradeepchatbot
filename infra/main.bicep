@@ -30,6 +30,68 @@ param historyRetentionDays int = 90
 ])
 param semanticSearch string = 'standard'
 
+@description('Reasoning effort for the main model: off (gpt-4.1), none, low, medium or high. gpt-6.2-sol does not accept none; low is its cheapest setting.')
+param chatReasoningEffort string = 'low'
+
+@description('Reasoning effort for the helper model: off (gpt-4.1-mini), none, low, medium or high.')
+param fastReasoningEffort string = 'none'
+
+@description('Keep the old gpt-4.1 deployments for rollback until they retire on 14 April 2027.')
+param keepOldModels bool = true
+
+@description('false (today): gpt-4.1 and gpt-4.1-mini. true: GPT-6.2 Sol and GPT-5.4 mini. Switch before 14 April 2027, when gpt-4.1 retires (GitHub variable USE_NEW_MODELS).')
+param useNewModels bool = false
+
+// ---------------------------------------------------------------------------------------------------
+// Network security
+// ---------------------------------------------------------------------------------------------------
+@description('Office/VPN public IP ranges (CIDR) allowed to reach storage, AI Search, Azure OpenAI and Cosmos DB directly (upload tickets, Data Explorer). Empty: private network only.')
+param adminIpRanges array = []
+
+@description('Virtual network for the App Service integration and the private endpoints.')
+param vnetName string = '${appServiceName}-vnet'
+
+@description('Front Door (Standard) profile in front of the App Service.')
+param frontDoorProfileName string = '${appServiceName}-fd'
+
+@description('Front Door endpoint name; its address is <name>-<random>.z01.azurefd.net.')
+param frontDoorEndpointName string = appServiceName
+
+@allowed([
+  'Prevention'
+  'Detection'
+])
+param wafMode string = 'Prevention'
+
+@description('Requests per minute one client IP may send through Front Door.')
+param wafRateLimitPerMinute int = 300
+
+@description('Two-letter country codes allowed through Front Door, e.g. ["IN"]. Empty: no country filter.')
+param allowedCountries array = []
+
+@description('Microsoft Learn MCP for general guidance: fallback (only when our tickets do not cover it), always or off.')
+@allowed([
+  'fallback'
+  'always'
+  'off'
+])
+param learnMcpMode string = 'fallback'
+
+module network 'modules/network.bicep' = {
+  name: 'networkDeploy'
+  params: {
+    location: location
+    vnetName: vnetName
+  }
+}
+
+module frontDoorProfile 'modules/frontdoor-profile.bicep' = {
+  name: 'frontDoorProfileDeploy'
+  params: {
+    profileName: frontDoorProfileName
+  }
+}
+
 module contentSafety 'modules/contentsafety.bicep' = if (enablePromptShields) {
   name: 'contentSafetyDeploy'
   params: {
@@ -44,6 +106,8 @@ module storage 'modules/storage.bicep' = {
     location: location
     storageAccountName: storageAccountName
     storageContainerName: storageContainerName
+    adminIpRanges: adminIpRanges
+    searchServiceId: resourceId('Microsoft.Search/searchServices', searchServiceName)
   }
 }
 
@@ -52,6 +116,9 @@ module openai 'modules/openai.bicep' = {
   params: {
     location: location
     openAiName: openAiName
+    keepOldModels: keepOldModels
+    useNewModels: useNewModels
+    adminIpRanges: adminIpRanges
   }
 }
 
@@ -61,6 +128,7 @@ module search 'modules/search.bicep' = {
     location: location
     searchServiceName: searchServiceName
     semanticSearch: semanticSearch
+    adminIpRanges: adminIpRanges
   }
 }
 
@@ -70,6 +138,7 @@ module cosmos 'modules/cosmos.bicep' = {
     location: location
     cosmosAccountName: cosmosAccountName
     historyRetentionDays: historyRetentionDays
+    adminIpRanges: adminIpRanges
   }
 }
 
@@ -82,8 +151,11 @@ module appService 'modules/appservice.bicep' = {
     entraClientId: entraClientId
     entraTenantId: entraTenantId
     openAiEndpoint: openai.outputs.endpoint
-    chatDeployment: 'chat'
-    fastDeployment: 'chat-mini'
+    chatDeployment: openai.outputs.chatDeploymentName
+    fastDeployment: openai.outputs.fastDeploymentName
+    // gpt-4.1 models take no reasoning setting ('off' = temperature only, as before)
+    chatReasoningEffort: useNewModels ? chatReasoningEffort : 'off'
+    fastReasoningEffort: useNewModels ? fastReasoningEffort : 'off'
     embeddingDeployment: 'embedding'
     searchEndpoint: search.outputs.endpoint
     cosmosEndpoint: cosmos.outputs.endpoint
@@ -94,6 +166,70 @@ module appService 'modules/appservice.bicep' = {
     // setup_search.py points the indexer at the 'documents' container
     storageAccountUrl: 'https://${storageAccountName}.blob.${environment().suffixes.storage}'
     storageContainerName: 'documents'
+    appSubnetId: network.outputs.appSubnetId
+    frontDoorId: frontDoorProfile.outputs.frontDoorId
+    learnMcpMode: learnMcpMode
+  }
+}
+
+module frontDoor 'modules/frontdoor.bicep' = {
+  name: 'frontDoorDeploy'
+  params: {
+    profileName: frontDoorProfile.outputs.name
+    appHostName: appService.outputs.defaultHostName
+    endpointName: frontDoorEndpointName
+    wafMode: wafMode
+    rateLimitPerMinute: wafRateLimitPerMinute
+    allowedCountries: allowedCountries
+  }
+}
+
+// Private endpoints: the app reaches each service over a private IP in snet-pe.
+module peStorage 'modules/privateendpoint.bicep' = {
+  name: 'peStorageDeploy'
+  params: {
+    location: location
+    name: 'pe-${storageAccountName}-blob'
+    subnetId: network.outputs.privateEndpointSubnetId
+    targetResourceId: storage.outputs.id
+    groupId: 'blob'
+    privateDnsZoneId: network.outputs.blobDnsZoneId
+  }
+}
+
+module peSearch 'modules/privateendpoint.bicep' = {
+  name: 'peSearchDeploy'
+  params: {
+    location: location
+    name: 'pe-${searchServiceName}'
+    subnetId: network.outputs.privateEndpointSubnetId
+    targetResourceId: search.outputs.id
+    groupId: 'searchService'
+    privateDnsZoneId: network.outputs.searchDnsZoneId
+  }
+}
+
+module peOpenAi 'modules/privateendpoint.bicep' = {
+  name: 'peOpenAiDeploy'
+  params: {
+    location: location
+    name: 'pe-${openAiName}'
+    subnetId: network.outputs.privateEndpointSubnetId
+    targetResourceId: openai.outputs.id
+    groupId: 'account'
+    privateDnsZoneId: network.outputs.openAiDnsZoneId
+  }
+}
+
+module peCosmos 'modules/privateendpoint.bicep' = {
+  name: 'peCosmosDeploy'
+  params: {
+    location: location
+    name: 'pe-${cosmosAccountName}'
+    subnetId: network.outputs.privateEndpointSubnetId
+    targetResourceId: cosmos.outputs.id
+    groupId: 'Sql'
+    privateDnsZoneId: network.outputs.cosmosDnsZoneId
   }
 }
 
@@ -110,3 +246,9 @@ module roles 'modules/roles.bicep' = {
     contentSafetyAccountId: enablePromptShields ? contentSafety!.outputs.id : ''
   }
 }
+
+@description('The chatbot address now: open this, not azurewebsites.net.')
+output chatbotUrl string = 'https://${frontDoor.outputs.endpointHostName}'
+
+@description('Add this as a Web redirect URI on the Entra app registration, or sign-in fails.')
+output signInRedirectUri string = 'https://${frontDoor.outputs.endpointHostName}/.auth/login/aad/callback'

@@ -12,43 +12,65 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Log in to Azure via OIDC
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      # Plain Azure CLI instead of azure/arm-deploy, which still runs on Node 20 (removed from GitHub runners).
       - name: Deploy Bicep Infrastructure
-        uses: azure/arm-deploy@v2
-        with:
-          scope: resourcegroup
-          subscriptionId: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-          resourceGroupName: ${{ vars.RESOURCE_GROUP_NAME }}
-          template: ./infra/main.bicep
-          parameters: >
-            location=${{ vars.AZURE_LOCATION }}
-            storageAccountName=${{ vars.STORAGE_ACCOUNT_NAME }}
-            storageContainerName=${{ vars.STORAGE_CONTAINER_NAME }}
-            openAiName=${{ vars.OPENAI_ACCOUNT_NAME }}
-            searchServiceName=${{ vars.SEARCH_SERVICE_NAME }}
-            cosmosAccountName=${{ vars.COSMOS_ACCOUNT_NAME }}
-            appServicePlanName=${{ vars.APP_SERVICE_PLAN_NAME }}
-            appServiceName=${{ vars.APP_SERVICE_NAME }}
-            entraClientId=${{ secrets.AZURE_CLIENT_ID }}
-            entraTenantId=${{ secrets.AZURE_TENANT_ID }}
-            githubActionPrincipalId=4e29e7e5-3702-4584-8d73-58b6be4f5e4a
-          failOnStdErr: false
+        run: |
+          set -o pipefail
+          az deployment group create \
+            --name "chatbot-infra-${{ github.run_number }}" \
+            --resource-group "${{ vars.RESOURCE_GROUP_NAME }}" \
+            --template-file ./infra/main.bicep \
+            --parameters \
+              location="${{ vars.AZURE_LOCATION }}" \
+              storageAccountName="${{ vars.STORAGE_ACCOUNT_NAME }}" \
+              storageContainerName="${{ vars.STORAGE_CONTAINER_NAME }}" \
+              openAiName="${{ vars.OPENAI_ACCOUNT_NAME }}" \
+              searchServiceName="${{ vars.SEARCH_SERVICE_NAME }}" \
+              cosmosAccountName="${{ vars.COSMOS_ACCOUNT_NAME }}" \
+              appServicePlanName="${{ vars.APP_SERVICE_PLAN_NAME }}" \
+              appServiceName="${{ vars.APP_SERVICE_NAME }}" \
+              entraClientId="${{ secrets.AZURE_CLIENT_ID }}" \
+              entraTenantId="${{ secrets.AZURE_TENANT_ID }}" \
+              githubActionPrincipalId=4e29e7e5-3702-4584-8d73-58b6be4f5e4a \
+              adminIpRanges='${{ vars.ADMIN_IP_RANGES || '[]' }}' \
+              useNewModels=${{ vars.USE_NEW_MODELS || 'false' }} \
+            --query "properties.outputs" --output json | tee outputs.json
+          echo "### Chatbot address" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Open: $(jq -r '.chatbotUrl.value' outputs.json)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Redirect URI to add on the app registration: $(jq -r '.signInRedirectUri.value' outputs.json)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.13'
 
       - name: Install Python SDKs
-        run: pip install azure-identity azure-search-documents
+        run: pip install azure-identity==1.27.0 azure-search-documents==11.4.0
+
+      # AI Search is closed to the internet. Let only this runner's IP in while setup_search.py runs,
+      # then put the firewall back (always, even if setup fails).
+      - name: Open AI Search to this runner
+        id: open_search
+        env:
+          ADMIN_IP_RANGES: ${{ vars.ADMIN_IP_RANGES || '[]' }}
+          SEARCH_ID: "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/${{ vars.RESOURCE_GROUP_NAME }}/providers/Microsoft.Search/searchServices/${{ vars.SEARCH_SERVICE_NAME }}"
+        run: |
+          RUNNER_IP=$(curl -fsS https://api.ipify.org)
+          RULES=$(jq -c --arg ip "$RUNNER_IP" '[.[] | {value: .}] + [{value: $ip}]' <<< "$ADMIN_IP_RANGES")
+          az rest --method patch --url "https://management.azure.com${SEARCH_ID}?api-version=2023-11-01" \
+            --body "{\"properties\":{\"publicNetworkAccess\":\"enabled\",\"networkRuleSet\":{\"ipRules\":${RULES}}}}" \
+            --output none
+          echo "Waiting for the firewall change to apply..."
+          sleep 90
 
       - name: Run AI Search Setup Script
         env:
@@ -57,3 +79,16 @@ jobs:
           AZURE_OPENAI_ENDPOINT: "https://${{ vars.OPENAI_ACCOUNT_NAME }}.openai.azure.com/"
           AZURE_OPENAI_EMBEDDING_DEPLOYMENT: "embedding"
         run: python src/scripts/setup_search.py
+
+      - name: Close AI Search again
+        if: always() && steps.open_search.outcome != 'skipped'
+        env:
+          ADMIN_IP_RANGES: ${{ vars.ADMIN_IP_RANGES || '[]' }}
+          SEARCH_ID: "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/${{ vars.RESOURCE_GROUP_NAME }}/providers/Microsoft.Search/searchServices/${{ vars.SEARCH_SERVICE_NAME }}"
+        run: |
+          RULES=$(jq -c '[.[] | {value: .}]' <<< "$ADMIN_IP_RANGES")
+          if [ "$RULES" = "[]" ]; then ACCESS=disabled; else ACCESS=enabled; fi
+          az rest --method patch --url "https://management.azure.com${SEARCH_ID}?api-version=2023-11-01" \
+            --body "{\"properties\":{\"publicNetworkAccess\":\"${ACCESS}\",\"networkRuleSet\":{\"ipRules\":${RULES}}}}" \
+            --output none
+          echo "AI Search public access: ${ACCESS}"

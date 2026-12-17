@@ -22,6 +22,10 @@ param chatDeployment string = 'chat'
 @description('Fast model deployment for follow-up rewriting and conversation summaries.')
 param fastDeployment string = 'chat-mini'
 param embeddingDeployment string = 'embedding'
+@description('Reasoning effort for the main model (see src/app/models.py).')
+param chatReasoningEffort string = 'low'
+@description('Reasoning effort for the helper model (see src/app/models.py).')
+param fastReasoningEffort string = 'none'
 param searchEndpoint string
 param cosmosEndpoint string
 param cosmosDbName string = 'chatdb'
@@ -41,6 +45,15 @@ param storageAccountUrl string
 
 @description('Container the indexer reads; references open files from here.')
 param storageContainerName string = 'documents'
+
+@description('Subnet the App Service joins (VNet integration) to reach the private endpoints.')
+param appSubnetId string
+
+@description('Front Door profile ID (X-Azure-FDID). Only requests from this Front Door reach the app.')
+param frontDoorId string
+
+@description('Microsoft Learn MCP for general guidance: fallback, always or off (see src/app/learnmcp.py).')
+param learnMcpMode string = 'fallback'
 
 param rateLimitPerMinute int = 20
 param rateLimitPerDay int = 500
@@ -67,8 +80,34 @@ resource appServiceApp 'Microsoft.Web/sites@2022-09-01' = {
   properties: {
     serverFarmId: appServicePlan.id
     httpsOnly: true
+    // Joins the private network so Azure OpenAI, AI Search, Cosmos DB and storage are reached over their
+    // private endpoints. Only private-address traffic goes through it (Route All off), so calls to the
+    // public Microsoft Learn MCP server still leave through the app's normal outbound addresses.
+    virtualNetworkSubnetId: appSubnetId
     siteConfig: {
-      linuxFxVersion: 'PYTHON|3.11'
+      vnetRouteAllEnabled: false
+      // Only our Front Door may reach the site: Front Door's service tag AND this profile's unique ID.
+      // Everything else, including the old azurewebsites.net address in a browser, gets 403.
+      ipSecurityRestrictionsDefaultAction: 'Deny'
+      ipSecurityRestrictions: [
+        {
+          name: 'AllowOurFrontDoor'
+          action: 'Allow'
+          tag: 'ServiceTag'
+          ipAddress: 'AzureFrontDoor.Backend'
+          priority: 100
+          headers: {
+            'x-azure-fdid': [
+              frontDoorId
+            ]
+          }
+        }
+      ]
+      // The deployment site (Kudu/SCM) keeps its own rules: GitHub Actions deploys to it with Entra ID
+      // (OIDC). Username/password publishing is off (basicPublishingCredentialsPolicies below).
+      scmIpSecurityRestrictionsUseMain: false
+      scmIpSecurityRestrictionsDefaultAction: 'Allow'
+      linuxFxVersion: 'PYTHON|3.13'
       ftpsState: 'Disabled'
       alwaysOn: true
       minTlsVersion: '1.2'
@@ -91,6 +130,10 @@ resource appServiceApp 'Microsoft.Web/sites@2022-09-01' = {
         {
           name: 'AZURE_STORAGE_CONTAINER'
           value: storageContainerName
+        }
+        {
+          name: 'LEARN_MCP_MODE'
+          value: learnMcpMode
         }
         {
           name: 'RATE_LIMIT_PER_MINUTE'
@@ -121,6 +164,18 @@ resource appServiceApp 'Microsoft.Web/sites@2022-09-01' = {
         {
           name: 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT'
           value: embeddingDeployment
+        }
+        {
+          name: 'AZURE_OPENAI_API_VERSION'
+          value: 'v1'
+        }
+        {
+          name: 'AZURE_OPENAI_CHAT_REASONING_EFFORT'
+          value: chatReasoningEffort
+        }
+        {
+          name: 'AZURE_OPENAI_FAST_REASONING_EFFORT'
+          value: fastReasoningEffort
         }
         {
           name: 'AZURE_SEARCH_ENDPOINT'
@@ -172,6 +227,13 @@ resource authSettings 'Microsoft.Web/sites/config@2022-09-01' = {
     platform: {
       enabled: true
     }
+    // Behind Front Door: build sign-in redirects from the X-Forwarded-Host header, so users return to the
+    // Front Door address, not azurewebsites.net (which now refuses direct visits).
+    httpSettings: {
+      forwardProxy: {
+        convention: 'Standard'
+      }
+    }
     globalValidation: {
       requireAuthentication: true
       unauthenticatedClientAction: 'RedirectToLoginPage'
@@ -192,4 +254,5 @@ resource authSettings 'Microsoft.Web/sites/config@2022-09-01' = {
 output appServiceId string = appServiceApp.id
 output appServiceName string = appServiceApp.name
 output appServiceUrl string = 'https://${appServiceApp.properties.defaultHostName}'
+output defaultHostName string = appServiceApp.properties.defaultHostName
 output principalId string = appServiceApp.identity.principalId

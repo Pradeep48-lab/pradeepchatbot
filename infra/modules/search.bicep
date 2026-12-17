@@ -9,6 +9,9 @@ param searchServiceName string
 ])
 param semanticSearch string = 'standard'
 
+@description('Public IP ranges (CIDR) of your office or VPN that may reach this service directly, e.g. to upload tickets or run Cosmos DB queries. Empty: nothing public, private network only.')
+param adminIpRanges array = []
+
 resource search 'Microsoft.Search/searchServices@2023-11-01' = {
   name: searchServiceName
   location: location
@@ -25,6 +28,15 @@ resource search 'Microsoft.Search/searchServices@2023-11-01' = {
     disableLocalAuth: true
     // Semantic ranker re-orders hybrid (keyword + vector) results and scores their relevance
     semanticSearch: semanticSearch
+    // Closed to the internet: the app queries it through its private endpoint. With admin IP ranges
+    // set, only those can reach it directly; with none, public access is off. The deploy pipeline opens
+    // its own runner IP for a few minutes while setup_search.py runs (see deploy.yml).
+    publicNetworkAccess: empty(adminIpRanges) ? 'disabled' : 'enabled'
+    networkRuleSet: {
+      ipRules: [for ip in adminIpRanges: {
+        value: ip
+      }]
+    }
   }
 }
 

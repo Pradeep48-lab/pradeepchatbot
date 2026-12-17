@@ -13,23 +13,23 @@ jobs:
     
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Automated tests run first; a failing test stops the deployment.
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.13'
 
       - name: Run tests
         run: |
-          pip install httpx==0.28.1 pytest==8.3.4
+          pip install httpx==0.28.1 pytest==8.3.4 openai==3.57.0
           python -m pytest tests -q
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
 
       # The UI uses a pre-built Tailwind stylesheet instead of the Tailwind CDN,
       # so the Content-Security-Policy can block all third-party scripts.
@@ -44,7 +44,7 @@ jobs:
           zip -r ../../app.zip . -x "tailwind/*" "__pycache__/*"
           
       - name: Azure Login
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}

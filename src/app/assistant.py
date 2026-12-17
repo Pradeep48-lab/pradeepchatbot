@@ -12,6 +12,9 @@ import os
 import re
 import time
 
+import models
+from models import CHAT_REASONING_EFFORT, FAST_REASONING_EFFORT
+
 log = logging.getLogger("chatbot.assistant")
 
 CHAT_DEPLOYMENT = os.environ.get("AZURE_OPENAI_CHAT_DEPLOYMENT", "chat")
@@ -27,7 +30,7 @@ def fast_completion(openai_client, **kwargs):
     global _fast_unavailable_until
     if FAST_DEPLOYMENT and FAST_DEPLOYMENT != CHAT_DEPLOYMENT and time.monotonic() >= _fast_unavailable_until:
         try:
-            return openai_client.chat.completions.create(model=FAST_DEPLOYMENT, **kwargs)
+            return models.create(openai_client, FAST_DEPLOYMENT, FAST_REASONING_EFFORT, **kwargs)
         except Exception as e:
             text = str(e)
             if "DeploymentNotFound" in text or "404" in text:
@@ -35,7 +38,7 @@ def fast_completion(openai_client, **kwargs):
                 _fast_unavailable_until = time.monotonic() + FAST_RETRY_SECONDS
             else:
                 raise
-    return openai_client.chat.completions.create(model=CHAT_DEPLOYMENT, **kwargs)
+    return models.create(openai_client, CHAT_DEPLOYMENT, CHAT_REASONING_EFFORT, **kwargs)
 
 # ---------------------------------------------------------------------------
 # Attachments (screenshots and log files)
@@ -107,7 +110,8 @@ def image_parts(images: list[dict]) -> list[dict]:
 
 def neutralise_tags(text: str) -> str:
     """Stop untrusted text from closing or faking our XML-style delimiters."""
-    return re.sub(r"</?\s*(sources?|attachments?|attachment)\b[^>]*>", "[tag removed]", str(text), flags=re.IGNORECASE)
+    return re.sub(r"</?\s*(sources?|attachments?|attachment|conversation_notes|microsoft_learn|learn_doc)\b[^>]*>",
+                  "[tag removed]", str(text), flags=re.IGNORECASE)
 
 
 def attachments_block(texts: list[dict]) -> str:
@@ -323,8 +327,8 @@ Reply with JSON only: {"questions": ["...", "...", "..."]}"""
 
 def suggest_followups(openai_client, question: str, answer: str) -> list[str]:
     try:
-        response = openai_client.chat.completions.create(
-            model=CHAT_DEPLOYMENT,
+        response = models.create(
+            openai_client, CHAT_DEPLOYMENT, CHAT_REASONING_EFFORT,
             messages=[
                 {"role": "system", "content": SUGGEST_PROMPT},
                 {"role": "user", "content": f"Question:\n{question[:1500]}\n\nAnswer:\n{answer[:3000]}"},

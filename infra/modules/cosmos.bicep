@@ -4,6 +4,9 @@ param cosmosAccountName string
 @description('Days chat history is kept before Cosmos DB deletes it automatically (time to live). -1 keeps it forever.')
 param historyRetentionDays int = 90
 
+@description('Public IP ranges (CIDR) of your office or VPN that may reach this service directly, e.g. to upload tickets or run Cosmos DB queries. Empty: nothing public, private network only.')
+param adminIpRanges array = []
+
 resource cosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
   name: cosmosAccountName
   location: location
@@ -27,6 +30,13 @@ resource cosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
     // Databases/containers can only be changed through Azure Resource Manager (Bicep), not with keys
     disableKeyBasedMetadataWriteAccess: true
     minimalTlsVersion: 'Tls12'
+    // Closed to the internet: the app reads and writes history through its private endpoint. With admin
+    // IP ranges set, only those can reach it directly (e.g. Data Explorer queries); with none, public
+    // access is off.
+    publicNetworkAccess: empty(adminIpRanges) ? 'Disabled' : 'Enabled'
+    ipRules: [for ip in adminIpRanges: {
+      ipAddressOrRange: ip
+    }]
   }
 }
 

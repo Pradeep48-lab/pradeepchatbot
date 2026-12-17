@@ -2,7 +2,7 @@
 # behaviour on the next deploy. Upgrade deliberately: change a version, test in dev, then deploy.
 fastapi==0.165.0
 uvicorn==0.54.0
-gunicorn>=23
+gunicorn==27.0.1
 openai==3.57.0
 azure-core==1.41.0
 azure-identity==1.27.0
