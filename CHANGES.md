@@ -1,30 +1,26 @@
-# This package: production, still on gpt-4.1 (deploy now)
+# This package: the new models (GPT-6.2 Sol and GPT-5.4 mini)
 
-A second package, `chatbot-v4-new-models-gpt62sol.zip`, has the same code with the new models switched on; deploy it before 14 April 2027. Or switch this one with `USE_NEW_MODELS=true` as below: the result is the same.
+Same code as the production package (`chatbot-v4-production-gpt41.zip`); only the defaults differ. Deploy this one to move the chatbot off gpt-4.1.
 
-The chatbot keeps using **gpt-4.1** (`chat`) and **gpt-4.1-mini** (`chat-mini`) until you switch. Everything needed for the new models (GPT-6.2 Sol, GPT-5.4 mini) is in the code, behind one setting.
-
-| | Today (`useNewModels = false`, default) | After the switch (`useNewModels = true`) |
+| | Production package (deploy now) | This package (new models) |
 |---|---|---|
-| Answers | `chat`: gpt-4.1 (2025-04-14) | `chat-v2`: gpt-6.2-sol (2026-11-17) |
-| Helper tasks | `chat-mini`: gpt-4.1-mini (2025-04-14) | `chat-mini-v2`: gpt-5.4-mini (2026-03-17) |
-| Settings sent | temperature, as before (`*_REASONING_EFFORT = off`) | reasoning effort `low` / `none` |
-| Deployed | old models only | new models, plus the old ones while `keepOldModels = true` (for rollback) |
-| Cost, 20 engineers, working days | about $285–585 a month (most likely ~$380) | about $320–630 (most likely ~$420) |
+| Answers | `chat`: gpt-4.1 | `chat-v2`: gpt-6.2-sol (2026-11-17) |
+| Helper tasks | `chat-mini`: gpt-4.1-mini | `chat-mini-v2`: gpt-5.4-mini (2026-03-17) |
+| `useNewModels` / `USE_NEW_MODELS` default | false | **true** |
+| `keepOldModels` default | true | **false** (old models not re-deployed) |
+| Cost, 20 engineers, working days | ~$285–585 (most likely ~$380) | ~$320–630 (most likely ~$420) |
 
-**Switch before 14 April 2027.** gpt-4.1 and gpt-4.1-mini retire that day, and every request to them fails from then on, so the switch must happen *before* that date, not after. Plan: switch in dev in February 2027, production in March.
+**Deploy this BEFORE 14 April 2027.** gpt-4.1 stops answering that day; if the production package is still running then, the chatbot fails until this one is deployed. Plan: dev in February 2027, production in March.
 
-**How to switch** (no code change):
-1. GitHub → Settings → Secrets and variables → Actions → Variables: add `USE_NEW_MODELS` = `true`.
-2. Check Azure OpenAI quota in Foundry for 50K TPM of each new model (Global Standard).
-3. Run deploy.yml. It deploys `chat-v2` and `chat-mini-v2` and points the app at them.
+**How to deploy**
+1. Check Azure OpenAI quota in Foundry for 50K TPM of gpt-6.2-sol and gpt-5.4-mini (Global Standard) in the region.
+2. If you set the GitHub variable `USE_NEW_MODELS` to `false` earlier, delete it or set it to `true`.
+3. Push this code to main, run deploy.yml (creates `chat-v2` and `chat-mini-v2`, points the app at them), then deploy_app.yml.
 4. Ask 5–10 known questions and compare with the old answers.
 
-**Switch back** (until 14 April 2027): set `USE_NEW_MODELS` to `false` and run deploy.yml, or for an instant switch without a deploy, set the App Service settings `AZURE_OPENAI_CHAT_DEPLOYMENT=chat`, `AZURE_OPENAI_FAST_DEPLOYMENT=chat-mini`, `AZURE_OPENAI_CHAT_REASONING_EFFORT=off`, `AZURE_OPENAI_FAST_REASONING_EFFORT=off`.
+**Switch back (only until 14 April 2027):** the old `chat` and `chat-mini` deployments are left in place (deploys are incremental), so set the App Service settings `AZURE_OPENAI_CHAT_DEPLOYMENT=chat`, `AZURE_OPENAI_FAST_DEPLOYMENT=chat-mini`, `AZURE_OPENAI_CHAT_REASONING_EFFORT=off`, `AZURE_OPENAI_FAST_REASONING_EFFORT=off`; or set `USE_NEW_MODELS=false` and run deploy.yml.
 
-**After the switch:** delete `chat` and `chat-mini` in the portal once you no longer need to switch back (they stop working on 14 April 2027).
-
-Checked: Bicep builds with no warnings; the real app run on stand-in gpt-4.1 models sends exactly the old settings (temperature 0.3 / 0, 2,000-token answers, no reasoning setting) with no refusals; 22 tests pass. The model sections further down describe the switched state.
+**After 14 April 2027:** delete the `chat` and `chat-mini` deployments in the portal.
 
 ---
 
