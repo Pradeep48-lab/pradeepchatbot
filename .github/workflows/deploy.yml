@@ -42,7 +42,7 @@ jobs:
               entraTenantId="${{ secrets.AZURE_TENANT_ID }}" \
               githubActionPrincipalId=4e29e7e5-3702-4584-8d73-58b6be4f5e4a \
               adminIpRanges='${{ vars.ADMIN_IP_RANGES || '[]' }}' \
-              useNewModels=${{ vars.USE_NEW_MODELS || 'false' }} \
+              useNewModels=${{ vars.USE_NEW_MODELS || 'true' }} \
             --query "properties.outputs" --output json | tee outputs.json
           echo "### Chatbot address" >> "$GITHUB_STEP_SUMMARY"
           echo "- Open: $(jq -r '.chatbotUrl.value' outputs.json)" >> "$GITHUB_STEP_SUMMARY"
