@@ -36,11 +36,11 @@ param chatReasoningEffort string = 'low'
 @description('Reasoning effort for the helper model: off (gpt-4.1-mini), none, low, medium or high.')
 param fastReasoningEffort string = 'none'
 
-@description('false in this package: the old gpt-4.1 deployments are not re-deployed, so this works after they retire on 14 April 2027. Deployments that already exist are not deleted (incremental deploy), so before that date you can still switch back.')
-param keepOldModels bool = false
+@description('Keep the old gpt-4.1 deployments for rollback until they retire on 14 April 2027.')
+param keepOldModels bool = true
 
-@description('true in this package: GPT-6.2 Sol and GPT-5.4 mini. false switches back to gpt-4.1, which only works until it retires on 14 April 2027 (GitHub variable USE_NEW_MODELS).')
-param useNewModels bool = true
+@description('false (today): gpt-4.1 and gpt-4.1-mini. true: GPT-6.2 Sol and GPT-5.4 mini. Switch before 14 April 2027, when gpt-4.1 retires (GitHub variable USE_NEW_MODELS).')
+param useNewModels bool = false
 
 // ---------------------------------------------------------------------------------------------------
 // Network security

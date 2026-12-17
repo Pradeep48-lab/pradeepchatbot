@@ -91,8 +91,9 @@ The legacy bot broke when Azure retired features it used. Version 2 avoids that 
    - **Variables:** `RESOURCE_GROUP_NAME`, `AZURE_LOCATION`, `STORAGE_ACCOUNT_NAME`, `STORAGE_CONTAINER_NAME` (`documents`), `OPENAI_ACCOUNT_NAME`, `SEARCH_SERVICE_NAME`, `COSMOS_ACCOUNT_NAME`, `APP_SERVICE_PLAN_NAME`, `APP_SERVICE_NAME`, `GITHUB_ACTION_PRINCIPAL_ID` (Enterprise Application Object ID)
 6. **Configure Entra ID Authentication:** Under **App Registration → Authentication → Add a platform → Web**, add the Redirect URI:
    ```text
-   https://<APP_SERVICE_NAME>.azurewebsites.net/.auth/login/aad/callback
+   https://<Front Door address>/.auth/login/aad/callback
    ```
+   The Front Door address is only known after the first `deploy.yml` run: it is printed in the run summary as the redirect URI to add. Until then you can skip the redirect URI and only tick ID tokens.
    Under **Implicit grant and hybrid flows**, check **ID tokens (used for implicit and hybrid flows)** and save.
 
 ## Deployment Steps

@@ -707,9 +707,8 @@ async def prepare_turn(payload: ChatRequest, request: Request) -> Turn:
         await asyncio.to_thread(mask_documents, turn.internal_docs)
         turn.timings["search"] = _ms(step)
 
-        # Fetch official Microsoft Learn passages for the "General Azure guidance" section: on every question
-        # (LEARN_MCP_MODE=always, the Bicep default) or only when our tickets don't cover it (fallback).
-        # Only the masked search query leaves the app; fails open.
+        # Microsoft Learn passages for the "General Azure guidance" section: every question (LEARN_MCP_MODE=always,
+        # the Bicep default) or only when our tickets don't cover it (fallback). Only the masked query leaves; fails open.
         if ALLOW_GENERAL_KNOWLEDGE and not images:
             level = assess_confidence(turn.internal_docs, turn.semantic_used)["level"]
             if learnmcp.should_use(level):
