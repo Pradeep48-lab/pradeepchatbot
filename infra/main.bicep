@@ -69,13 +69,13 @@ param wafRateLimitPerMinute int = 300
 @description('Two-letter country codes allowed through Front Door, e.g. ["IN"]. Empty: no country filter.')
 param allowedCountries array = []
 
-@description('Microsoft Learn MCP for general guidance: fallback (only when our tickets do not cover it), always or off.')
+@description('Microsoft Learn MCP for general guidance: always (every question, the default; about $18-41 a month for 20 engineers), fallback (only when our tickets do not cover it; about $2-10) or off.')
 @allowed([
   'fallback'
   'always'
   'off'
 ])
-param learnMcpMode string = 'fallback'
+param learnMcpMode string = 'always'
 
 module network 'modules/network.bicep' = {
   name: 'networkDeploy'

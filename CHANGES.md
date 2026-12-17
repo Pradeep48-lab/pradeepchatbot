@@ -1,5 +1,8 @@
 # This package: production, still on gpt-4.1 (deploy now)
 
+**Microsoft Learn on every answer.** `learnMcpMode` now defaults to `always`: every question (masked) is also searched on Microsoft Learn, and the "General Azure guidance" section is based on those pages with links. This adds about $18–41 a month for 20 engineers on working days ($20–45 on the new models) instead of $2–10, and 1–3 seconds per answer. To go back to "only when our tickets don't cover it", set `learnMcpMode` to `fallback` in infra/main.bicep (or the App Service setting `LEARN_MCP_MODE` for a quick test) and run deploy.yml.
+
+
 A second package, `chatbot-v4-new-models-gpt62sol.zip`, has the same code with the new models switched on; deploy it before 14 April 2027. Or switch this one with `USE_NEW_MODELS=true` as below: the result is the same.
 
 The chatbot keeps using **gpt-4.1** (`chat`) and **gpt-4.1-mini** (`chat-mini`) until you switch. Everything needed for the new models (GPT-6.2 Sol, GPT-5.4 mini) is in the code, behind one setting.
@@ -10,7 +13,7 @@ The chatbot keeps using **gpt-4.1** (`chat`) and **gpt-4.1-mini** (`chat-mini`) 
 | Helper tasks | `chat-mini`: gpt-4.1-mini (2025-04-14) | `chat-mini-v2`: gpt-5.4-mini (2026-03-17) |
 | Settings sent | temperature, as before (`*_REASONING_EFFORT = off`) | reasoning effort `low` / `none` |
 | Deployed | old models only | new models, plus the old ones while `keepOldModels = true` (for rollback) |
-| Cost, 20 engineers, working days | about $285–585 a month (most likely ~$380) | about $320–630 (most likely ~$420) |
+| Cost, 20 engineers, working days | about $300–615 a month (most likely ~$405) | about $340–665 (most likely ~$445) |
 
 **Switch before 14 April 2027.** gpt-4.1 and gpt-4.1-mini retire that day, and every request to them fails from then on, so the switch must happen *before* that date, not after. Plan: switch in dev in February 2027, production in March.
 
